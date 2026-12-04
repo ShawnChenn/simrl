@@ -285,6 +285,9 @@ class ControlledEpisode(SimulatedEpisode):
             raise RuntimeError("Terminal checks require native AppWorld replay")
         if not self.history or self.history[-1]["tool"] != self.controls["final_tool"]:
             return False
+        # Evaluators switch process-local model bindings between start and end.
+        # A final membership check can leave them pointing at the original fixture.
+        self.world.models.reset_db_home_path()
         replayed = {}
         for check in self.controls["final_state"]:
             app = check["app"]

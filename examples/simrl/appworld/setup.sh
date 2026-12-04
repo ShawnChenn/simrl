@@ -10,21 +10,31 @@ revision=42b5bcf3cd334fee33f0c37c02070a9f5807add5
 
 if [[ ! -d "$src/.git" ]]; then
     GIT_LFS_SKIP_SMUDGE=1 git clone --no-checkout https://github.com/StonyBrookNLP/appworld.git "$src"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$src" checkout --detach "$revision"
 fi
 cd "$src"
+# A clone interrupted before its first checkout already has HEAD but no index.
+if [[ ! -f $(git rev-parse --git-path index) ]]; then
+    GIT_LFS_SKIP_SMUDGE=1 git checkout --detach "$revision"
+fi
 if [[ $(git rev-parse HEAD) != "$revision" ]]; then
     echo "Expected AppWorld $revision in $src. Choose an empty APPWORLD_RUNTIME to install another copy." >&2
     exit 1
 fi
 stage=$(mktemp -d "$runtime/.setup-XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+# Restore missing tracked files while preserving installed bundles and local edits.
+git ls-files --deleted -z > "$stage/missing"
+if [[ -s "$stage/missing" ]]; then
+    GIT_LFS_SKIP_SMUDGE=1 git --literal-pathspecs restore --worktree \
+        --pathspec-from-file="$stage/missing" --pathspec-file-nul
+fi
 for bundle in src/appworld/.source/{apps,tests}.bundle generate/.source/{tasks,data}.bundle; do
     digest=$(git show "HEAD:$bundle" | sed -n 's/^oid sha256://p')
-    if ! printf '%s  %s\n' "$digest" "$bundle" | sha256sum --check --status; then
+    if [[ ! -f "$bundle" ]] || ! printf '%s  %s\n' "$digest" "$bundle" | sha256sum --check --status; then
         curl -fLsS --retry 3 "https://media.githubusercontent.com/media/StonyBrookNLP/appworld/$revision/$bundle" -o "$stage/bundle"
         printf '%s  %s\n' "$digest" "$stage/bundle" | sha256sum --check --status
-        mv "$stage/bundle" "$bundle"
+        mkdir -p -- "${bundle%/*}"
+        mv -- "$stage/bundle" "$bundle"
     fi
 done
 
