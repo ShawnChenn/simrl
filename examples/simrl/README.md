@@ -1,0 +1,64 @@
+# 在另一台服务器运行 AppWorld SimRL
+
+在新服务器克隆训练代码。
+
+```bash
+git clone https://github.com/ShawnChenn/simrl.git
+cd simrl
+```
+
+以下命令从仓库根目录执行。仓库包含训练器、worker、评分逻辑、模拟器提示词和 Controlled SimRL 的控制配置。
+
+## 准备运行环境
+
+1. 在目标机器准备支持 CUDA 的 verl/vLLM 训练环境和模型权重。本次实验的训练环境使用 Python 3.12、PyTorch 2.10.0、vLLM 0.19.1、Transformers 5.10.1、Ray 2.56.1 和 tensordict 0.10.0。复用已有镜像时，将这个工作树安装进对应环境。训练默认使用 SwanLab，也可以用 `LOGGER='["console"]'` 只写控制台。
+2. 安装 AppWorld worker。安装脚本用 Git、curl 和 uv 获取固定版本的官方 AppWorld 源码、Python 依赖和数据。它把运行时放在用户数据目录，仓库可以克隆到任意路径。如果目标机器已经有同版本的 AppWorld，可以直接设置 `APPWORLD_PYTHON` 和 `APPWORLD_DATA`，跳过安装脚本。
+
+```bash
+# 已激活与目标 GPU 匹配的训练环境
+export PYBIN="$(command -v python)"
+export LWM_VLLM_BIN="$(command -v vllm)"
+uv pip install --python "$PYBIN" --no-deps -e .
+
+# AppWorld 单独使用 Python 3.12 和锁定的 worker 依赖
+bash examples/simrl/appworld/setup.sh
+```
+
+| 配置 | 用途 |
+| --- | --- |
+| `MODEL_PATH` | task agent 权重目录。默认取 `verl` 同级的 `Qwen3.5-9B`。 |
+| `LWM_MODEL_PATH` | 模拟器服务使用的权重目录。默认取 `verl` 同级的 `Qwen-AgentWorld-35B-A3B`。 |
+| `LWM_URL` | 现成模拟器的 OpenAI 兼容端点。默认 `http://127.0.0.1:8000/v1`。 |
+| `APPWORLD_RUNTIME` | worker 安装位置。默认 `${XDG_DATA_HOME:-$HOME/.local/share}/verl/appworld-42b5bcf`。包含 `.venv/bin/python` 和 `upstream/data`。多节点时各 worker 必须能访问配置的绝对路径。 |
+| `DATA_DIR` | verl 的任务 parquet 目录。已有的同级 `verl-data/appworld_all` 优先，否则使用 `$APPWORLD_RUNTIME/parquet`。空目录会自动按官方划分生成。复现自定义任务子集时，请迁移原有 `train.parquet` 和 `test.parquet`。 |
+| `CONTROL_PROFILE` | Controlled SimRL 的控制配置。默认使用 `examples/controlled_simrl/controls.json`。 |
+
+## 在新机器上验证
+
+测试启动真实的 AppWorld 评分器，模拟器响应使用固定样例和本地 HTTP stub，无需 GPU 和模型权重。
+
+```bash
+runtime=${APPWORLD_RUNTIME:-${XDG_DATA_HOME:-$HOME/.local/share}/verl/appworld-42b5bcf}
+worker=${APPWORLD_PYTHON:-$runtime/.venv/bin/python}
+PYTHONPATH="$PWD/examples/simrl:$PWD/examples/simrl/appworld" "$worker" -B \
+  -m unittest discover -v -s examples/simrl/realenv_rl -t examples/simrl
+"$worker" -B examples/controlled_simrl/test_controlled_simrl.py -v
+```
+
+## 启动训练
+
+默认使用一台 8 GPU 服务器，模拟器占 GPU 0–3，策略训练占 GPU 4–7。两个终端使用相同的环境配置。已有模拟器服务时，直接设置 `LWM_URL` 并执行训练入口。
+
+```bash
+# 终端一
+CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh
+
+# 终端二，按实验选择一条
+bash run_dapo_appworld_simrl.sh
+SIMRL_REWARD_SOURCE=replay bash run_dapo_appworld_simrl.sh
+bash examples/controlled_simrl/train.sh
+```
+
+普通 SimRL 默认用 AppWorld 官方 evaluator 对 LWM 预测的模拟终态评分。第二条训练命令选择原生动作回放基线。Controlled SimRL 沿用回放评分，并检查控制配置指定的末次工具及终态。三者的 pass@1 验证均使用原生 AppWorld。
+
+合成文件系统任务使用单独的训练入口，可从 `examples/simrl` 运行 `python -m simrl.train`。生成任务、运行训练和恢复 LoRA checkpoint 的命令见[文件系统实验说明](simrl/README.md)。Controlled 的逐轮规则和单步 GPU smoke 命令见[控制实验说明](../controlled_simrl/README.md)。

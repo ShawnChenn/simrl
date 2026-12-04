@@ -1,0 +1,28 @@
+# Registers the AppWorld agent loop for verl. Selected per sample by the dataset's
+# `agent_name` column (build_dataset.py writes "appworld_agent" into every row).
+# Extra keys below are passed to AppWorldAgentLoop.__init__ by hydra.utils.instantiate.
+- name: appworld_agent
+  _target_: realenv_verl.appworld_agent_loop.AppWorldAgentLoop
+  appworld_python: ${oc.env:APPWORLD_PYTHON}
+  appworld_data: ${oc.env:APPWORLD_DATA}
+  # Per-rank AppWorld roots and worker logs are written here.
+  appworld_root: ${oc.env:APPWORLD_ENV_ROOT}
+  # Live AppWorld processes = rollout.agent.num_workers * pool_size. Each holds one episode,
+  # so this also caps how many trajectories roll out concurrently.
+  # Default 8 with AGENT_WORKERS=4 -> 32 slots, against a peak demand of
+  # max_inflight_prompts(8) * rollout.n(8) = 64 trajectories, i.e. 2 queued per slot.
+  pool_size: ${oc.env:POOL_SIZE,8}
+  appworld_timeout: 300.0
+  # Official binary success plus a fraction of the goal checks a no-op baseline fails,
+  # matching the reward the hand-written realenv_rl trainer uses.
+  shaping: 0.25
+  observation_chars: 4000
+  max_turns: ${oc.env:MAX_TURNS,50}
+  max_new_tokens: 512
+  # Cap on one LLM generate call; the verl server-side call chain has wedged in practice and
+  # has no timeout of its own. 0 disables.
+  generate_timeout: ${oc.env:GENERATE_TIMEOUT,300}
+  # DAPO overlong reward shaping. 0 disables it, so the GSPO script (which exports neither
+  # variable) keeps the plain evaluator reward; run_dapo_appworld.sh exports both.
+  overlong_buffer_len: ${oc.env:OVERLONG_BUFFER_LEN,0}
+  overlong_penalty_factor: ${oc.env:OVERLONG_PENALTY_FACTOR,1.0}

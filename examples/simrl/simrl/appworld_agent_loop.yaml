@@ -1,0 +1,30 @@
+# The same verl agent loop and AppWorld reward worker used by RealRL.
+- name: appworld_agent
+  _target_: realenv_verl.appworld_agent_loop.AppWorldAgentLoop
+  appworld_python: ${oc.env:APPWORLD_PYTHON}
+  appworld_data: ${oc.env:APPWORLD_DATA}
+  appworld_root: ${oc.env:APPWORLD_ENV_ROOT}
+  pool_size: ${oc.env:POOL_SIZE,8}
+  appworld_timeout: 300.0
+  shaping: 0.25
+  observation_chars: 4000
+  max_turns: ${oc.env:MAX_TURNS,50}
+  max_new_tokens: 512
+  generate_timeout: ${oc.env:GENERATE_TIMEOUT,300}
+  overlong_buffer_len: ${oc.env:OVERLONG_BUFFER_LEN,0}
+  overlong_penalty_factor: ${oc.env:OVERLONG_PENALTY_FACTOR,1.0}
+  simulation:
+    reward_source: ${oc.env:SIMRL_REWARD_SOURCE,sim_state}
+    url: ${oc.env:LWM_URL,http://127.0.0.1:8000/v1}
+    model: ${oc.env:LWM_MODEL,Qwen/Qwen-AgentWorld-35B-A3B}
+    max_tokens: 8192
+    # Reasoning tokens per simulated tool call, and the dominant latency term: measured at
+    # 32-way rollout concurrency, 1024 -> 256 raised simulator throughput from 1.04 to
+    # 1.38 req/s. 512 is the sanctioned midpoint; run_dapo_appworld_simrl.sh exports it.
+    # Use 1024 to reproduce the original fidelity run exactly.
+    thinking_budget: ${oc.decode:${oc.env:LWM_THINKING_BUDGET,512}}
+    # Characters of prior simulated calls replayed into each prompt. The largest single
+    # latency lever (1.04 -> 1.86 req/s going from ~12.6k to ~1.2k prompt tokens), but it
+    # shortens the simulator's memory of the episode. 32000 leaves the prompt unchanged.
+    history_chars: ${oc.decode:${oc.env:LWM_HISTORY_CHARS,32000}}
+    timeout: 180

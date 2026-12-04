@@ -1,0 +1,17 @@
+{
+  "default": {
+    "turns": [
+      {"turn": 1, "error": "Service temporarily unavailable. Retry the request."},
+      {"turn": 2, "withhold": true},
+      {"turn": 3, "response_format": "result_envelope"}
+    ],
+    "denied_tools": [],
+    "unavailable_apps": [],
+    "final_tool": "supervisor__complete_task",
+    "final_state": [
+      {"app": "supervisor", "table": "tasks", "key": "1", "fields": {"status": "success"}}
+    ],
+    "intervention": {"start_step": 25, "full_step": 45}
+  },
+  "tasks": {}
+}

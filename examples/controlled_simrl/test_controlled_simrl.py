@@ -1,0 +1,189 @@
+"""Exercise the same worker RPC and native evaluator used by the DAPO launcher."""
+
+import json
+import os
+import shutil
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "simrl"))
+
+from realenv_rl.appworld_sim import simulator_config
+from realenv_rl.paths import APPWORLD_DATA as DATA, APPWORLD_PYTHON
+from realenv_rl.rollout import Worker, prepare_root
+
+from controlled_episode import intervention_rate, intervenes, load_profile, task_controls
+
+TASK = "82e2fac_1"
+COMPLETE = "supervisor__complete_task"
+
+
+class StubSimulator(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.prompts.append(json.loads(body["messages"][-1]["content"]))
+        # Leave predicted state unchanged. A passing final row check must come from native replay.
+        turn = {"response": {"message": "private intermediate result"}, "changes": {}}
+        reply = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(turn)}}]}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+    def log_message(self, *_):
+        pass
+
+
+@unittest.skipUnless(__name__ == "__main__" or (APPWORLD_PYTHON.is_file() and DATA.is_dir()),
+                     "requires the AppWorld runtime (examples/simrl/appworld/setup.sh)")
+class ControlledSimRLTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = Path(cls.enterClassContext(TemporaryDirectory()))
+        cls.directory = directory
+        server = HTTPServer(("127.0.0.1", 0), StubSimulator)
+        server.prompts = []
+        cls.prompts = server.prompts
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cls.addClassCleanup(server.server_close)
+        cls.addClassCleanup(thread.join)
+        cls.addClassCleanup(server.shutdown)
+        cls.simulation = simulator_config(url=f"http://127.0.0.1:{server.server_port}/v1")
+        cls.answer = json.loads((DATA / "tasks" / TASK / "ground_truth/answer.json").read_text())
+        profile = json.loads((HERE / "controls.json").read_text())
+        profile["tasks"][TASK] = {
+            "denied_tools": ["supervisor__show_addresses"],
+            "unavailable_apps": ["spotify"],
+            "final_state": [{
+                "app": "supervisor", "table": "tasks", "key": "1",
+                "fields": {"status": "success", "answer": cls.answer},
+            }],
+        }
+        profile_path = directory / "profile.json"
+        profile_path.write_text(json.dumps(profile))
+        cls.enterClassContext(patch.dict(os.environ, CONTROL_PROFILE=str(profile_path),
+                                         APPWORLD_PYTHON=str(APPWORLD_PYTHON), no_proxy="127.0.0.1"))
+        # SQLite page reads against the shared filesystem can take minutes. Copy the
+        # 131 MiB base DBs sequentially once, plus only the task exercised by this test.
+        data = directory / "data"
+        shutil.copytree(DATA / "base_dbs", data / "base_dbs")
+        shutil.copytree(DATA / "tasks" / TASK, data / "tasks" / TASK)
+        for path in DATA.iterdir():
+            if path.name not in {"base_dbs", "tasks"}:
+                (data / path.name).symlink_to(path)
+        root = prepare_root(directory, data, "test")
+        cls.root = root
+        cls.worker = cls.enterClassContext(Worker(HERE / "worker.sh", root, directory, "test", 300))
+
+    def start(self, simulated=True, global_step=10**9):
+        self.prompts.clear()
+        settings = {"simulation": self.simulation, "global_step": global_step} if simulated else {}
+        context = self.worker.request("start", task_id=TASK, seed=42, experiment=self._testMethodName, **settings)
+        self.assertEqual(set(context), {"instruction", "apps", "supervisor"})
+
+    def call(self, tool, **arguments):
+        return self.worker.request("call", tool=tool, arguments=arguments)
+
+    def test_controlled_observations_and_replay(self):
+        self.start()
+        self.assertIn("error", self.call(COMPLETE, answer="rejected"))
+        self.assertEqual(self.call(COMPLETE, answer=self.answer), {"status": "result_withheld"})
+        self.assertIn("apis", self.call("list_apis", app="supervisor")["result"])
+        self.assertIn("error", self.call("supervisor__show_addresses"))
+        self.assertIn("error", self.call("spotify__show_profile"))
+        self.assertEqual(len(self.prompts), 1)
+        prompt = self.prompts[0]
+        self.assertEqual(set(prompt), {"initial_state", "environment_summary", "controllable_simulation_instructions"})
+        self.assertIn("parameters", prompt["initial_state"]["tool_schemas"][COMPLETE])
+        self.assertIn("supervisor", prompt["environment_summary"]["database_row_counts"])
+        instruction = prompt["controllable_simulation_instructions"]
+        self.assertEqual(instruction["turn"], 2)
+        self.assertTrue(instruction["required_environment_state"]["appworld_requirements"])
+        self.assertTrue(self.worker.request("score")["success"])
+
+    def test_rejected_write_never_reaches_replay(self):
+        self.start()
+        self.call(COMPLETE, answer=self.answer)
+        score = self.worker.request("score")
+        self.assertEqual(score["goal_fraction"], 0)
+        self.assertFalse(score["success"])
+        self.assertFalse(self.prompts)
+
+    def test_final_tool_gates_official_success(self):
+        self.start()
+        self.call("list_apis", app="supervisor")
+        self.call(COMPLETE, answer=self.answer)
+        self.assertIn("result", self.call("supervisor__show_profile"))
+        score = self.worker.request("score")
+        self.assertEqual(score["goal_fraction"], 1)
+        self.assertFalse(score["success"])
+
+    def test_native_row_check_gates_official_success(self):
+        self.start()
+        self.call("list_apis", app="supervisor")
+        # The official answer comparison folds case. The custom row predicate requires an exact value.
+        self.call(COMPLETE, answer=self.answer.lower())
+        score = self.worker.request("score")
+        self.assertEqual(score["goal_fraction"], 1)
+        self.assertFalse(score["success"])
+
+    def test_native_validation(self):
+        self.start(simulated=False)
+        self.assertIn("message", self.call(COMPLETE, answer=self.answer))
+        self.call("supervisor__show_profile")
+        self.assertTrue(self.worker.request("score")["success"])
+        self.assertFalse(self.prompts)
+
+    def test_rejects_ambiguous_turns(self):
+        profile = load_profile(HERE / "controls.json")
+        overrides = {"turns": [{"turn": 1, "withhold": True}, {"turn": 1, "error": "busy"}]}
+        with self.assertRaisesRegex(ValueError, "unique positive"):
+            task_controls({**profile, "tasks": {TASK: overrides}}, TASK, {COMPLETE: {}})
+
+    def test_early_steps_train_without_interventions(self):
+        schedule = load_profile(HERE / "controls.json")["default"]["intervention"]
+        self.assertEqual((intervention_rate(schedule, 25), intervention_rate(schedule, 35),
+                          intervention_rate(schedule, 45)), (0.0, 0.5, 1.0))
+        share = sum(intervenes(f"task_{i}", 35, schedule) for i in range(4000)) / 4000
+        self.assertAlmostEqual(share, 0.5, delta=0.05)
+        # Every rollout of a task at one step gets the same setting, so a DAPO group stays comparable.
+        self.assertTrue(all(intervenes(TASK, step, schedule) == intervenes(TASK, step, schedule)
+                            for step in range(1, 50)))
+        self.start(global_step=1)
+        self.call("list_apis", app="supervisor")
+        self.assertNotIn("error", self.call("supervisor__show_addresses"))
+        self.assertIn("message", self.call(COMPLETE, answer=self.answer))
+        score = self.worker.request("score")
+        self.assertFalse(score["intervened"])
+        self.assertTrue(score["success"])
+
+    def test_row_check_existence_forms(self):
+        # The worker reads CONTROL_PROFILE at launch, so each profile needs its own worker.
+        check = {"app": "supervisor", "table": "tasks", "key": "1"}
+        for i, (fields, expected) in enumerate(((None, False), ({}, True), ({"status": "fail"}, False))):
+            profile = json.loads((HERE / "controls.json").read_text())
+            profile["tasks"][TASK] = {"final_state": [{**check, "fields": fields}]}
+            path = self.directory / f"profile_{i}.json"
+            path.write_text(json.dumps(profile))
+            with patch.dict(os.environ, CONTROL_PROFILE=str(path)):
+                with Worker(HERE / "worker.sh", self.root, self.directory, f"test-{i}", 300) as worker:
+                    worker.request("start", task_id=TASK, seed=42, experiment=self._testMethodName,
+                                   simulation=self.simulation)
+                    worker.request("call", tool=COMPLETE, arguments={"answer": self.answer})
+                    self.assertEqual(worker.request("score")["success"], expected, fields)
+
+    def test_rejects_inverted_intervention_schedule(self):
+        profile = load_profile(HERE / "controls.json")
+        overrides = {"intervention": {"start_step": 10, "full_step": 10}}
+        with self.assertRaisesRegex(ValueError, "start_step < full_step"):
+            task_controls({**profile, "tasks": {TASK: overrides}}, TASK, {COMPLETE: {}})
+
+
+if __name__ == "__main__":
+    unittest.main()
