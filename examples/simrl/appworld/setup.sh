@@ -7,21 +7,45 @@ mkdir -p "$runtime"
 runtime=$(cd "$runtime" && pwd)
 src="$runtime/upstream"
 revision=42b5bcf3cd334fee33f0c37c02070a9f5807add5
+upstream_url=https://github.com/StonyBrookNLP/appworld.git
 
-if [[ ! -d "$src/.git" ]]; then
-    GIT_LFS_SKIP_SMUDGE=1 git clone --no-checkout https://github.com/StonyBrookNLP/appworld.git "$src"
-fi
-cd "$src"
-# A clone interrupted before its first checkout already has HEAD but no index.
-if [[ ! -f $(git rev-parse --git-path index) ]]; then
-    GIT_LFS_SKIP_SMUDGE=1 git checkout --detach "$revision"
-fi
-if [[ $(git rev-parse HEAD) != "$revision" ]]; then
-    echo "Expected AppWorld $revision in $src. Choose an empty APPWORLD_RUNTIME to install another copy." >&2
-    exit 1
-fi
+# Serialize checkout replacement and worker installation in this runtime.
+exec 9>"$runtime/.setup.lock"
+flock 9
 stage=$(mktemp -d "$runtime/.setup-XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+
+if [[ ! -d "$src/.git" ]]; then
+    clone_from=$upstream_url
+elif [[ $(git -C "$src" rev-parse HEAD) != "$revision" ]]; then
+    if [[ -n $(git -C "$src" ls-files --cached) ]]; then
+        echo "Expected AppWorld $revision in $src. Choose an empty APPWORLD_RUNTIME to install another copy." >&2
+        exit 1
+    fi
+    # An interrupted checkout may contain files from either revision. Keep it as a backup.
+    clone_from=$src
+else
+    clone_from=
+fi
+if [[ -n "$clone_from" ]]; then
+    GIT_LFS_SKIP_SMUDGE=1 git clone --no-checkout "$clone_from" "$stage/upstream"
+    git -C "$stage/upstream" remote set-url origin "$upstream_url"
+    if ! git -C "$stage/upstream" cat-file -e "$revision^{commit}" 2>/dev/null; then
+        git -C "$stage/upstream" fetch --depth=1 origin "$revision"
+    fi
+    GIT_LFS_SKIP_SMUDGE=1 git -C "$stage/upstream" checkout --detach "$revision"
+    if [[ "$clone_from" == "$src" ]]; then
+        backup=$(mktemp -d "$runtime/upstream-backup-XXXXXXXX")
+        mv -T -- "$src" "$backup/upstream"
+        echo "Previous incomplete AppWorld checkout saved in $backup/upstream" >&2
+    fi
+    mv -T -- "$stage/upstream" "$src"
+fi
+cd "$src"
+# A missing index makes existing sources look untracked. Rebuild only Git metadata.
+if [[ ! -f $(git rev-parse --git-path index) ]]; then
+    git read-tree HEAD
+fi
 # Restore missing tracked files while preserving installed bundles and local edits.
 git ls-tree -r --name-only -z HEAD | while IFS= read -r -d '' path; do
     if [[ ! -e "$path" && ! -L "$path" ]]; then
