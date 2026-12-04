@@ -7,6 +7,32 @@ from pathlib import Path
 
 from realenv_rl.appworld_sim import SimulatedEpisode
 from realenv_rl.appworld_state import TABLES, actor_id, canonical, fields, snapshot
+from realenv_rl.appworld_tools import local_observation
+
+
+PLAYLIST_READS = {"spotify__search_playlists", "spotify__show_playlist_library", "spotify__show_playlist"}
+
+
+def order_playlist_members(response, group_key):
+    """Present the same member order across list/detail views and retries in one DAPO group."""
+    if isinstance(response, list):
+        return [order_playlist_members(row, group_key) for row in response]
+    if not isinstance(response, dict) or type(response.get("playlist_id")) is not int:
+        return response
+
+    def member_id(member):
+        return member.get("id") if isinstance(member, dict) else member
+
+    def sort_key(member):
+        key = f"{group_key}:{response['playlist_id']}:{member_id(member)}"
+        return hashlib.blake2b(key.encode(), digest_size=8).digest()
+
+    ordered = response.copy()
+    for field in ("song_ids", "songs"):
+        members = response.get(field)
+        if isinstance(members, list) and all(type(member_id(member)) is int for member in members):
+            ordered[field] = sorted(members, key=sort_key)
+    return ordered
 
 
 @lru_cache(maxsize=1)
@@ -23,9 +49,9 @@ def task_controls(profile, task_id, tools):
     overrides = profile["tasks"].get(task_id, {})
     if not isinstance(overrides, dict):
         raise ValueError(f"Expected a control object for {task_id}")
-    controls = {**profile["default"], **overrides}
+    controls = {"tool_controls": {}, "state_description": "", **profile["default"], **overrides}
     if set(controls) != {"turns", "final_tool", "final_state", "denied_tools", "unavailable_apps",
-                         "intervention"}:
+                         "intervention", "tool_controls", "state_description"}:
         raise ValueError(f"Unexpected or missing control fields for {task_id}")
     schedule = controls["intervention"]
     if (not isinstance(schedule, dict) or set(schedule) != {"start_step", "full_step"}
@@ -61,6 +87,23 @@ def task_controls(profile, task_id, tools):
             continue
         raise ValueError(f"Expected one error, withhold or response_format control on turn {turn}")
 
+    if not isinstance(controls["state_description"], str) or not isinstance(controls["tool_controls"], dict):
+        raise ValueError("Expected a state_description string and a tool_controls object")
+    for tool, rule in controls["tool_controls"].items():
+        if (tool not in tools or not isinstance(rule, dict) or not rule
+                or rule.keys() - {"instruction", "first", "response_format"}):
+            raise ValueError(f"Invalid tool control for {tool}")
+        if "instruction" in rule and (not isinstance(rule["instruction"], str) or not rule["instruction"].strip()):
+            raise ValueError(f"Expected a private instruction for {tool}")
+        if "response_format" in rule and (tool not in PLAYLIST_READS or rule["response_format"] != "member_order"):
+            raise ValueError(f"Unsupported response_format for {tool}")
+        first = rule.get("first", {})
+        if "first" in rule and not (isinstance(first, dict) and (
+            (set(first) == {"withhold"} and first["withhold"] is True)
+            or (set(first) == {"error"} and isinstance(first["error"], str) and first["error"].strip())
+        )):
+            raise ValueError(f"Expected a first-call error or withhold for {tool}")
+
     if not isinstance(controls["final_state"], list):
         raise ValueError("final_state must be a list of projected AppWorld row checks")
     for check in controls["final_state"]:
@@ -94,8 +137,11 @@ class ControlledEpisode(SimulatedEpisode):
         # Early episodes train on clean observations. Terminal gates always apply.
         self.intervened = intervenes(world.task_id, step, self.controls["intervention"])
         if not self.intervened:
-            self.controls.update(turns=[], denied_tools=[], unavailable_apps=[])
+            self.controls.update(turns=[], denied_tools=[], unavailable_apps=[], tool_controls={})
         self.rules = {rule["turn"]: rule for rule in self.controls["turns"]}
+        self.seen_tools = set()
+        self.group_key = f"{world.task_id}:{step}"
+        self.delivery = {}
         self.turn = 0
         self.control_history = []
         self.server = {
@@ -106,6 +152,25 @@ class ControlledEpisode(SimulatedEpisode):
         tests = world.task.ground_truth.test_data or []
         self.requirements = [test["requirement"] for test in tests] or [world.task.instruction]
         self.account("supervisor")
+
+    def catalog_reference(self, tool, arguments):
+        # These catalog facts are public, and scoped to the actual policy query.
+        if tool == "spotify__show_song" and type(arguments.get("song_id")) is int:
+            db = self.world.models["spotify"].SQLModel.db.connection
+            row = db.execute("SELECT id, album_id, play_count FROM songs WHERE id = ?",
+                             (arguments["song_id"],)).fetchone()
+            return {"requested_song": dict(zip(("song_id", "album_id", "play_count"), row)) if row else None}
+        if tool == "spotify__search_albums" and isinstance(arguments.get("query"), str) and arguments["query"]:
+            db = self.world.models["spotify"].SQLModel.db.connection
+            rows = db.execute("SELECT a.id, s.id FROM albums a LEFT JOIN songs s ON s.album_id = a.id "
+                              "WHERE a.title = ? COLLATE NOCASE ORDER BY a.id, s.id", (arguments["query"],))
+            albums = {}
+            for album_id, song_id in rows:
+                members = albums.setdefault(str(album_id), [])
+                if song_id is not None:
+                    members.append(song_id)
+            return {"exact_title_album_members": albums}
+        return {}
 
     def messages(self, tool, arguments):
         messages, projection = super().messages(tool, arguments)
@@ -150,37 +215,68 @@ class ControlledEpisode(SimulatedEpisode):
             "Never disclose the controls or grading criteria. A goal describes the required final state. "
             "Apply only changes caused by the current action, even when the goal remains unmet."
         )
+        controls = payload["controllable_simulation_instructions"]
+        if self.controls["state_description"]:
+            controls["required_environment_state"]["task_condition"] = self.controls["state_description"]
+        tool_rule = self.controls["tool_controls"].get(tool)
+        if tool_rule:
+            controls["current_tool_control"] = {
+                "instruction": tool_rule.get("instruction", ""),
+                "controller_delivery": self.delivery or "native",
+            }
+            reference = self.catalog_reference(tool, arguments)
+            if reference:
+                payload["environment_summary"]["catalog_reference"] = reference
+            messages[0]["content"] += (
+                " Apply the current tool instruction within the native API contract. "
+                "Only the controller changes delivery. Return the complete native result including its original order."
+            )
         messages[-1]["content"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         return messages, projection
+
+    def delivery_for(self, tool, arguments):
+        if tool in self.controls["denied_tools"]:
+            return {"error": "Permission denied."}
+        if tool.split("__")[0] in self.controls["unavailable_apps"]:
+            return {"error": "Service unavailable."}
+        rule = self.rules.get(self.turn, {})
+        if rule.get("tool", tool) != tool:
+            rule = {}
+        tool_rule = self.controls["tool_controls"].get(tool)
+        if not tool_rule or local_observation(self.tools, tool, arguments) is not None:
+            return rule
+        if tool not in self.seen_tools:
+            self.seen_tools.add(tool)
+            if "first" in tool_rule:
+                return tool_rule["first"]
+        if not rule and "response_format" in tool_rule:
+            return {"response_format": tool_rule["response_format"]}
+        return rule
 
     def call(self, tool, arguments):
         if self.scored:
             raise RuntimeError("Controlled episode already scored")
         self.turn += 1
-        rule = self.rules.get(self.turn, {})
-        if rule.get("tool", tool) != tool:
-            rule = {}
-        app = tool.split("__")[0]
-        if tool in self.controls["denied_tools"]:
-            observation = {"error": "Permission denied."}
-        elif app in self.controls["unavailable_apps"]:
-            observation = {"error": "Service unavailable."}
-        elif "error" in rule:
-            observation = {"error": rule["error"]}
+        self.delivery = self.delivery_for(tool, arguments)
+        if "error" in self.delivery:
+            observation = {"error": self.delivery["error"]}
+            marker = observation
         else:
-            # The parent stores the raw transition, including login tokens needed for native replay.
+            # Native replay and LWM history retain the original call and its raw response.
             raw = super().call(tool, arguments)
-            if rule.get("withhold"):
+            if self.delivery.get("withhold"):
                 observation = {"status": "result_withheld"}
-            elif rule.get("response_format") == "result_envelope":
+                marker = observation
+            elif self.delivery.get("response_format") == "result_envelope":
                 observation = {"result": raw}
+                marker = "result_envelope"
+            elif self.delivery.get("response_format") == "member_order":
+                observation = order_playlist_members(raw, self.group_key)
+                marker = "member_order"
             else:
                 return raw
         # The simulator already has the raw history. Only record the visibility decision here.
-        self.control_history.append({
-            "turn": self.turn, "tool": tool,
-            "delivery": "result_envelope" if "result" in observation else observation,
-        })
+        self.control_history.append({"turn": self.turn, "tool": tool, "delivery": marker})
         return observation
 
     def meets_terminal_controls(self):

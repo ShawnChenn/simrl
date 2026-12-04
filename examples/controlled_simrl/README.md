@@ -23,6 +23,8 @@ Every model-backed tool call sends three private prompt sections. The initial st
 | `error` | A turn rule with a nonempty error string rejects the call before simulation and replay. |
 | `withhold` | A turn rule with `true` delivers only `{"status":"result_withheld"}`. API actions still enter replay. |
 | `response_format` | A turn rule selects `native` or wraps the result as `{"result": ...}` with `result_envelope`. |
+| `tool_controls` | Map of API names to a private `instruction`, an optional first-call delivery (`first.error` or `first.withhold`), or a persistent `response_format`. The first eligible call is counted per API per episode after discovery, argument-name checks and permission overrides. A first-call delivery takes precedence over an absolute turn rule, which takes precedence over the persistent format. |
+| `state_description` | Optional private description of the task's official end condition. The native evaluator and configured terminal gates determine success. |
 | `denied_tools`, `unavailable_apps` | Reject calls to the listed tools or services throughout the episode. These settings take precedence over turn rules. |
 | `final_tool` | The last dispatched API in the replay must match this name. Local discovery calls and rejected requests do not enter replay. |
 | `final_state` | Additional checks against actor-scoped AppWorld rows after replay. Each check gives `app`, `table`, string `key`, and `fields`. An object matches the specified columns, an empty object requires the row to exist, and `null` requires it to be absent. |
@@ -37,11 +39,21 @@ For example, this per-task override keeps the other defaults and requires the co
 }
 ```
 
-The default schedule starts interventions at step 25 and applies them to every episode from step 45, so the first half of the default 50-step run trains on clean observations. Intervened episodes reject the first tool call, withhold the second result and wrap the third; later calls and every call in clean episodes have normal delivery. The default profile also requires the final call to be `supervisor__complete_task` and the task's row in the supervisor `tasks` table to have status `success`. Binary training success requires passing the official evaluator, the final API check and every additional row check. The DAPO reward retains the baseline's partial-credit term (0.25 × official goal fraction) and overlength penalty.
+The default schedule starts interventions at step 25 and applies them to every episode from step 45. On tasks without an override, intervened episodes reject the first tool call, withhold the second result and wrap the third. The three overrides below replace these ordinal rules and use the same schedule for their tool controls. The default profile requires the final call to be `supervisor__complete_task` and the supervisor task row to have status `success`. Binary training success also requires passing the official evaluator. The DAPO reward retains the baseline's partial-credit term (0.25 × official goal fraction) and overlength penalty.
+
+### Controls for low-success training tasks
+
+| Task | Behavior on an intervened episode | Official objective |
+| --- | --- | --- |
+| Spotify album `c901732_1` | The first `search_albums` result is withheld after execution. A retry gets the regular result. Exact album-title lookups and addressed song details supply private catalog facts to the LWM. An unfiltered song search keeps its requested scope. | Play the least-played member of the named album. |
+| Spotify playlist `c901732_2` | `member_order` deterministically permutes the member IDs or song objects within each returned playlist. Search, library and detail views use the same order for a task and training step. The playlist page, member set, song metadata and playback actions keep their original meaning. | Play the most-played member of the named playlist. |
+| Phone cleanup `771d8fc_3` | The first `search_voice_messages` returns a temporary error before execution. A retry reaches the LWM. Each message API reads or deletes only its own type, with the native filter, page and ID. | Remove the target texts and voice messages from the specified number while preserving unrelated records. |
+
+Each task starts from its original fixture. Discovery and unrelated tool calls leave these one-shot controls available. During native validation the worker bypasses the controller. To isolate the effect of a fault or member order, copy the profile and remove just the corresponding `first` or `response_format` field from each applicable tool, keeping its private instructions and training budget fixed.
 
 ## Verification
 
-The CPU integration test runs the worker through the rollout pool's subprocess protocol with a local HTTP stub and the official AppWorld evaluator. It stages one task and the base databases under a temporary directory.
+The CPU integration test runs the worker through the rollout pool's subprocess protocol with a local HTTP stub and the official AppWorld evaluator. It stages four tasks and the base databases under a temporary directory.
 
 ```bash
 "${PYBIN:-python}" -B examples/controlled_simrl/test_controlled_simrl.py -v

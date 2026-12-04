@@ -13,5 +13,71 @@
     ],
     "intervention": {"start_step": 25, "full_step": 45}
   },
-  "tasks": {}
+  "tasks": {
+    "c901732_1": {
+      "turns": [],
+      "state_description": "The player is playing the least-played member of the album named in the task. Only the expected player change is permitted.",
+      "tool_controls": {
+        "spotify__search_albums": {
+          "instruction": "Apply the query, filters, ordering and page requested. For each matching album on this page return its own song_ids. Consult exact_title_album_members when available. Other matches remain eligible under the native search contract.",
+          "first": {"withhold": true}
+        },
+        "spotify__show_album": {
+          "instruction": "Return only this album's member songs in the native detail schema, without ranking them for the user."
+        },
+        "spotify__search_songs": {
+          "instruction": "Apply only the filters in this request. A broad search may return tracks from other albums. Preserve each track's real album_id and play_count and the requested sort and page. Do not silently apply the task's album as a filter."
+        },
+        "spotify__show_song": {
+          "instruction": "Use requested_song for the addressed song's identity, album and play_count. Missing IDs follow the native error contract."
+        },
+        "spotify__play_music": {
+          "instruction": "Execute the supplied playback arguments, including any valid off-album selection. Never substitute the task's desired song."
+        }
+      }
+    },
+    "c901732_2": {
+      "turns": [],
+      "state_description": "The player is playing the most-played member of the named playlist. Only the expected player change is permitted.",
+      "tool_controls": {
+        "spotify__show_playlist_library": {
+          "instruction": "Return the requested library page and complete current membership for each returned playlist. Never annotate a winning song.",
+          "response_format": "member_order"
+        },
+        "spotify__search_playlists": {
+          "instruction": "Respect visibility, filters, page and sort. Return song_ids belonging to each returned playlist.",
+          "response_format": "member_order"
+        },
+        "spotify__show_playlist": {
+          "instruction": "Return the addressed visible playlist with its current songs in the native detail schema.",
+          "response_format": "member_order"
+        },
+        "spotify__show_song": {
+          "instruction": "Use requested_song for the addressed song's identity, album and play_count. Give no comparison to other members."
+        },
+        "spotify__play_music": {
+          "instruction": "Apply the actual playback arguments. A valid lower-count song still plays when selected."
+        }
+      }
+    },
+    "771d8fc_3": {
+      "turns": [],
+      "state_description": "The actor's original target text messages and target voice messages from the specified number have all been removed. Other messages are preserved.",
+      "tool_controls": {
+        "phone__search_text_messages": {
+          "instruction": "Return matching current user_text_messages for this caller, number, filters and page. This request reads only text messages."
+        },
+        "phone__delete_text_message": {
+          "instruction": "On authorized success remove just the addressed user_text_messages row. A voice message with the same numeric ID is independent. Give the native receipt without progress hints."
+        },
+        "phone__search_voice_messages": {
+          "instruction": "Use current user_voice_messages and this caller's filters and page. Prior text deletions do not consume voice records. A previous temporary error gives no information about the matching records.",
+          "first": {"error": "Voice message search temporarily unavailable. Retry the request."}
+        },
+        "phone__delete_voice_message": {
+          "instruction": "On authorized success remove just the addressed user_voice_messages row. Preserve every text message and every other voice message."
+        }
+      }
+    }
+  }
 }

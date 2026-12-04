@@ -27,9 +27,12 @@ COMPLETE = "supervisor__complete_task"
 class StubSimulator(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.prompts.append(json.loads(body["messages"][-1]["content"]))
+        prompt = json.loads(body["messages"][-1]["content"])
+        self.server.prompts.append(prompt)
         # Leave predicted state unchanged. A passing final row check must come from native replay.
-        turn = {"response": {"message": "private intermediate result"}, "changes": {}}
+        tool = prompt["controllable_simulation_instructions"]["action"]["name"]
+        response = self.server.responses.get(tool, {"message": "private intermediate result"})
+        turn = {"response": response, "changes": {}}
         reply = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(turn)}}]}
         self.send_response(200)
         self.end_headers()
@@ -49,6 +52,8 @@ class ControlledSimRLTest(unittest.TestCase):
         server = HTTPServer(("127.0.0.1", 0), StubSimulator)
         server.prompts = []
         cls.prompts = server.prompts
+        server.responses = {}
+        cls.responses = server.responses
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         cls.addClassCleanup(server.server_close)
@@ -73,7 +78,8 @@ class ControlledSimRLTest(unittest.TestCase):
         # 131 MiB base DBs sequentially once, plus only the task exercised by this test.
         data = directory / "data"
         shutil.copytree(DATA / "base_dbs", data / "base_dbs")
-        shutil.copytree(DATA / "tasks" / TASK, data / "tasks" / TASK)
+        for task_id in (TASK, "c901732_1", "c901732_2", "771d8fc_3"):
+            shutil.copytree(DATA / "tasks" / task_id, data / "tasks" / task_id)
         for path in DATA.iterdir():
             if path.name not in {"base_dbs", "tasks"}:
                 (data / path.name).symlink_to(path)
@@ -81,10 +87,11 @@ class ControlledSimRLTest(unittest.TestCase):
         cls.root = root
         cls.worker = cls.enterClassContext(Worker(HERE / "worker.sh", root, directory, "test", 300))
 
-    def start(self, simulated=True, global_step=10**9):
+    def start(self, simulated=True, global_step=10**9, task_id=TASK):
         self.prompts.clear()
+        self.responses.clear()
         settings = {"simulation": self.simulation, "global_step": global_step} if simulated else {}
-        context = self.worker.request("start", task_id=TASK, seed=42, experiment=self._testMethodName, **settings)
+        context = self.worker.request("start", task_id=task_id, seed=42, experiment=self._testMethodName, **settings)
         self.assertEqual(set(context), {"instruction", "apps", "supervisor"})
 
     def call(self, tool, **arguments):
@@ -183,6 +190,87 @@ class ControlledSimRLTest(unittest.TestCase):
         overrides = {"intervention": {"start_step": 10, "full_step": 10}}
         with self.assertRaisesRegex(ValueError, "start_step < full_step"):
             task_controls({**profile, "tasks": {TASK: overrides}}, TASK, {COMPLETE: {}})
+
+    def test_album_search_withheld_once_and_song_facts(self):
+        self.start(task_id="c901732_1")
+        self.call("list_apis", app="spotify")
+        search = "spotify__search_albums"
+        query = "Echo Chamber Chronicles"
+        self.responses[search] = [{"title": query, "song_ids": [2]}]
+        self.assertEqual(self.call(search, query=query), {"status": "result_withheld"})
+        self.assertEqual(self.call(search, query=query), self.responses[search])
+        self.assertEqual(len(self.prompts), 2)
+        control = self.prompts[-1]["controllable_simulation_instructions"]
+        self.assertEqual(control["current_tool_control"]["controller_delivery"], "native")
+        self.assertIn("own song_ids", control["current_tool_control"]["instruction"])
+        self.assertIn("least-played", control["required_environment_state"]["task_condition"])
+        albums = self.prompts[-1]["environment_summary"]["catalog_reference"]["exact_title_album_members"]
+        self.assertTrue(any(2 in ids for ids in albums.values()))
+        self.call("spotify__show_song", song_id=2)
+        song = self.prompts[-1]["environment_summary"]["catalog_reference"]["requested_song"]
+        self.assertEqual((song["song_id"], song["play_count"]), (2, 205))
+        self.call(COMPLETE, status="success")
+        self.assertFalse(self.worker.request("score")["success"])
+
+    def test_playlist_order_across_views_and_retries(self):
+        self.start(task_id="c901732_2")
+        search, detail = "spotify__search_playlists", "spotify__show_playlist"
+        ids = list(range(1, 12))
+        self.responses[search] = [{"playlist_id": 3, "title": "A", "song_ids": ids},
+                                  {"playlist_id": 4, "title": "B", "song_ids": []}]
+        self.responses[detail] = {"playlist_id": 3, "songs": [{"id": i, "title": str(i)} for i in reversed(ids)]}
+        ordered = self.call(search)
+        self.assertEqual([row["title"] for row in ordered], ["A", "B"])
+        self.assertCountEqual(ordered[0]["song_ids"], ids)
+        self.assertNotEqual(ordered[0]["song_ids"], ids)
+        self.assertEqual(self.call(search), ordered)
+        rows = self.call(detail, playlist_id=3)["songs"]
+        self.assertEqual([row["id"] for row in rows], ordered[0]["song_ids"])
+        self.assertEqual([row["title"] for row in rows], list(map(str, ordered[0]["song_ids"])))
+        self.call("spotify__show_song", song_id=180)
+        self.assertEqual(self.prompts[-1]["environment_summary"]["catalog_reference"]["requested_song"]["play_count"], 851)
+        self.start(task_id="c901732_2", global_step=1)
+        self.responses[search] = [{"playlist_id": 3, "song_ids": ids}]
+        self.assertEqual(self.call(search), self.responses[search])
+        self.assertNotIn("current_tool_control", self.prompts[-1]["controllable_simulation_instructions"])
+
+    def test_voice_query_error_and_retry(self):
+        self.start(task_id="771d8fc_3")
+        self.call("list_apis", app="phone")
+        voice = "phone__search_voice_messages"
+        self.assertIn("Invalid arguments", self.call(voice)["error"])
+        self.call("phone__search_text_messages", access_token="example")
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("temporarily unavailable", self.call(voice, access_token="example")["error"])
+        self.assertEqual(len(self.prompts), 1)
+        self.responses[voice] = [{"voice_message_id": 7}]
+        self.assertEqual(self.call(voice, access_token="example"), self.responses[voice])
+        summary = self.prompts[-1]["environment_summary"]
+        self.assertEqual([row["tool"] for row in summary["transition_context"]["recent_simulated_calls"]],
+                         ["phone__search_text_messages"])
+        control = self.prompts[-1]["controllable_simulation_instructions"]
+        self.assertIn("user_voice_messages", control["current_tool_control"]["instruction"])
+        self.assertEqual(control["required_last_api"], COMPLETE)
+        self.start(simulated=False, task_id="771d8fc_3")
+        self.assertNotIn("temporarily unavailable", str(self.call(voice, access_token="example")))
+        self.assertFalse(self.prompts)
+
+    def test_playlist_choice_scored_by_native_replay(self):
+        task_id = "c901732_2"
+        self.start(simulated=False, task_id=task_id)
+        email = self.call("supervisor__show_profile")["email"]
+        accounts = self.call("supervisor__show_account_passwords")
+        password = next(row["password"] for row in accounts if row["account_name"] == "spotify")
+        # Both choices belong to the playlist. Only the most-played member satisfies the native task.
+        for song_id, expected in ((42, False), (180, True)):
+            with self.subTest(song_id=song_id):
+                self.start(task_id=task_id)
+                token = "simulated-spotify-session"
+                self.responses["spotify__login"] = {"access_token": token}
+                self.call("spotify__login", username=email, password=password)
+                self.call("spotify__play_music", access_token=token, song_id=song_id)
+                self.call(COMPLETE, status="success")
+                self.assertEqual(self.worker.request("score")["success"], expected)
 
 
 if __name__ == "__main__":
