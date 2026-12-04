@@ -47,17 +47,20 @@ PYTHONPATH="$PWD/examples/simrl:$PWD/examples/simrl/appworld" "$worker" -B \
 
 ## 启动训练
 
-默认使用一台 8 GPU 服务器，模拟器占 GPU 0–3，策略训练占 GPU 4–7。两个终端使用相同的环境配置。已有模拟器服务时，直接设置 `LWM_URL` 并执行训练入口。
+默认使用一台 8 GPU 服务器，模拟器占 GPU 0–3，策略训练占 GPU 4–7。两个终端使用相同的环境配置。启动脚本默认向 vLLM 传入 `--reasoning-config '{"reasoning_start_str":"<think>","reasoning_end_str":"</think>"}'`。如果正在使用的 vLLM 0.19.1 服务缺少这项配置，需要用该参数重新启动服务。设置好服务后，训练端通过 `LWM_URL` 连接它。
 
 ```bash
 # 终端一
 CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh
 
-# 终端二，按实验选择一条
+# 终端二，设置 AgentWorld 每次模拟调用的思考预算，再选择一条训练命令
+export LWM_THINKING_BUDGET=512
 bash run_dapo_appworld_simrl.sh
 SIMRL_REWARD_SOURCE=replay bash run_dapo_appworld_simrl.sh
 bash examples/controlled_simrl/train.sh
 ```
+
+普通和 Controlled SimRL 的思考预算默认都是 512 tokens。此前的模拟器保真度实验使用 1024。每次调用的总输出上限是 8192 tokens，其中包括思考和最终回复。
 
 普通 SimRL 默认用 AppWorld 官方 evaluator 对 LWM 预测的模拟终态评分。第二条训练命令选择原生动作回放基线。Controlled SimRL 沿用回放评分，并检查控制配置指定的末次工具及终态。三者的 pass@1 验证均使用原生 AppWorld。
 

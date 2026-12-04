@@ -48,12 +48,21 @@ fi
 # effects cannot be told apart. Tune it as a separate, separately-measured change.
 MAX_MODEL_LEN="${LWM_MAX_MODEL_LEN:-262144}"
 
+# vLLM 0.19.1 requires reasoning boundaries for requests with thinking_token_budget.
+reasoning_args=(--reasoning-config '{"reasoning_start_str":"<think>","reasoning_end_str":"</think>"}')
+for arg in "$@"; do
+  case "${arg//_/-}" in
+    --reasoning-config|--reasoning-config=*|--reasoning-config.*) reasoning_args=(); break ;;
+  esac
+done
+
 exec "$VLLM" serve "$MODEL" \
   --port "$PORT" \
   --tensor-parallel-size "$TP" \
   --max-model-len "$MAX_MODEL_LEN" \
   --gpu-memory-utilization "${LWM_GPU_MEM:-0.80}" \
   --reasoning-parser qwen3 \
+  "${reasoning_args[@]}" \
   --language-model-only \
   --trust-remote-code \
   --served-model-name Qwen/Qwen-AgentWorld-35B-A3B \
