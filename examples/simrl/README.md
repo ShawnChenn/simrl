@@ -44,6 +44,20 @@ PYTHONPATH="$PWD/examples/simrl:$PWD/examples/simrl/appworld" "$worker" -B \
 "$worker" -B examples/controlled_simrl/test_controlled_simrl.py -v
 ```
 
+## 测试 AgentWorld 在 AppWorld 上的单步保真度
+
+安装上面的 AppWorld worker 并启动 AgentWorld vLLM 后，从仓库根目录运行。默认连接本机 8000 端口，每次调用的思考预算为 1024 tokens。
+
+```bash
+# 快速检查，train 和 dev 各测 10 次 API 调用
+bash examples/simrl/eval_appworld_fidelity.sh --limit-per-split 10 --output examples/simrl/runs/fidelity-smoke
+
+# 完整评测，共 90 个 train 任务和 57 个 dev 任务
+bash examples/simrl/eval_appworld_fidelity.sh
+```
+
+脚本从同目录的 `appworld_fidelity.bundle` 读取真实 API 调用、返回值和状态变化，使用本机 AppWorld 数据恢复任务初态。数据采用 AppWorld 官方加密格式，可随 Git 迁移。完整评测结果写入 `examples/simrl/runs/fidelity-appworld-1024/summary.json`。`dev.application_state_changing.exact_match` 衡量业务状态变化的预测准确率，`dev.response_and_state.joint.exact_match` 衡量同时评测返回值和状态的调用中两者均匹配的比例。
+
 ## 启动训练
 
 默认使用一台 8 GPU 服务器，模拟器占 GPU 0–3，策略训练占 GPU 4–7。两个终端使用相同的环境配置。启动脚本默认向 vLLM 传入 `--reasoning-config '{"reasoning_start_str":"<think>","reasoning_end_str":"</think>"}'`。如果正在使用的 vLLM 0.19.1 服务缺少这项配置，需要用该参数重新启动服务。设置好服务后，训练端通过 `LWM_URL` 连接它。

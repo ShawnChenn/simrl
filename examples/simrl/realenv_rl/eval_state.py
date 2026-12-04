@@ -509,7 +509,18 @@ def summary(predictions, coverage, *, joint=False):
 
 
 def infer(args):
-    manifest = load_json(args.data / "manifest.json")
+    if args.data.suffix == ".bundle" and args.data.is_file():
+        from appworld.common.constants import PASSWORD, SALT
+        from appworld.common.crypto import unpack_bundle
+
+        with TemporaryDirectory(prefix="appworld-fidelity-") as scratch:
+            unpack_bundle(str(args.data), scratch, PASSWORD, SALT)
+            return infer_dataset(args, Path(scratch) / "gold")
+    return infer_dataset(args, args.data)
+
+
+def infer_dataset(args, dataset):
+    manifest = load_json(dataset / "manifest.json")
     if manifest["version"] != VERSION:
         raise ValueError("Unsupported state evaluation data version")
     joint = args.target == "both"
@@ -519,7 +530,7 @@ def infer(args):
         raise ValueError("--response-messages requires --target both and an AppWorld contract prompt")
     if joint and not manifest.get("with_responses"):
         raise ValueError("--target both requires a dataset built with --with-responses")
-    signature, coverage = dataset_index(args.data, manifest, args.limit_per_split)
+    signature, coverage = dataset_index(dataset, manifest, args.limit_per_split)
     if any(not content["planned"] for content in coverage.values()):
         raise ValueError("Train and dev both need at least one eligible transition")
     config = {
@@ -539,9 +550,9 @@ def infer(args):
     external_transactions = {} if uses_contract else None
     funding_cards = {} if uses_contract else None
     if args.prompt != "baseline":
-        data = Path(manifest["appworld_data"])
+        data = args.appworld_data or Path(manifest.get("appworld_data", DEFAULT_DATA))
         with tqdm(
-            episodes(args.data, manifest, args.limit_per_split),
+            episodes(dataset, manifest, args.limit_per_split),
             total=sum(item["planned_tasks"] for item in coverage.values()),
             desc="AppWorld task-start states", unit="task", dynamic_ncols=True,
         ) as tasks:
@@ -625,7 +636,7 @@ def infer(args):
                 dynamic_ncols=True, postfix=scores(),
             ) as progress,
         ):
-            for split, episode, rows in episodes(args.data, manifest, args.limit_per_split):
+            for split, episode, rows in episodes(dataset, manifest, args.limit_per_split):
                 pending = [row for row in rows if case_id(split, episode, row) not in done]
                 if not pending:
                     continue
@@ -677,7 +688,8 @@ def main():
     collect.add_argument("--timeout", type=float, default=300, help="Native capture timeout per task in seconds")
     collect.set_defaults(run=build)
     evaluate = sub.add_parser("infer", help="Predict and score state transitions and responses over vLLM")
-    evaluate.add_argument("--data", type=Path, required=True)
+    evaluate.add_argument("--data", type=Path, required=True, help="Gold dataset directory or AppWorld fidelity .bundle")
+    evaluate.add_argument("--appworld-data", type=Path, help="Local AppWorld data directory for task snapshots and API docs")
     evaluate.add_argument("--url", default="http://127.0.0.1:8000/v1")
     evaluate.add_argument("--model", default=DEFAULT_MODEL)
     evaluate.add_argument("--timeout", type=float, default=300)
