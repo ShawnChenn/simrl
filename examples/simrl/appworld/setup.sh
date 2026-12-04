@@ -23,9 +23,13 @@ fi
 stage=$(mktemp -d "$runtime/.setup-XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 # Restore missing tracked files while preserving installed bundles and local edits.
-git ls-files --deleted -z > "$stage/missing"
+git ls-tree -r --name-only -z HEAD | while IFS= read -r -d '' path; do
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+        printf '%s\0' "$path"
+    fi
+done > "$stage/missing"
 if [[ -s "$stage/missing" ]]; then
-    GIT_LFS_SKIP_SMUDGE=1 git --literal-pathspecs restore --worktree \
+    GIT_LFS_SKIP_SMUDGE=1 git --literal-pathspecs restore --source=HEAD --worktree --ignore-skip-worktree-bits \
         --pathspec-from-file="$stage/missing" --pathspec-file-nul
 fi
 for bundle in src/appworld/.source/{apps,tests}.bundle generate/.source/{tasks,data}.bundle; do
