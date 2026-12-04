@@ -17,7 +17,6 @@ cd simrl
 ```bash
 # 已激活与目标 GPU 匹配的训练环境
 export PYBIN="$(command -v python)"
-export LWM_VLLM_BIN="$(command -v vllm)"
 uv pip install --python "$PYBIN" --no-deps -e .
 
 # AppWorld 单独使用 Python 3.12 和锁定的 worker 依赖
@@ -50,8 +49,9 @@ PYTHONPATH="$PWD/examples/simrl:$PWD/examples/simrl/appworld" "$worker" -B \
 默认使用一台 8 GPU 服务器，模拟器占 GPU 0–3，策略训练占 GPU 4–7。两个终端使用相同的环境配置。启动脚本默认向 vLLM 传入 `--reasoning-config '{"reasoning_start_str":"<think>","reasoning_end_str":"</think>"}'`。如果正在使用的 vLLM 0.19.1 服务缺少这项配置，需要用该参数重新启动服务。设置好服务后，训练端通过 `LWM_URL` 连接它。
 
 ```bash
-# 终端一
-CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh
+# 终端一，激活推理环境并指定本机的模型目录
+conda activate agentworld-host
+CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh /实际路径/Qwen-AgentWorld-35B-A3B
 
 # 终端二，设置 AgentWorld 每次模拟调用的思考预算，再选择一条训练命令
 export LWM_THINKING_BUDGET=512
@@ -59,6 +59,8 @@ bash run_dapo_appworld_simrl.sh
 SIMRL_REWARD_SOURCE=replay bash run_dapo_appworld_simrl.sh
 bash examples/controlled_simrl/train.sh
 ```
+
+如果模型目录是仓库同级的 `Qwen-AgentWorld-35B-A3B`，可省略路径参数。调度器已分配好四张可见 GPU 时，可省略 `CUDA_VISIBLE_DEVICES=0,1,2,3`。host 脚本会使用当前环境中的 vLLM，并为安装在该环境中的 CUDA Toolkit 配置编译路径。
 
 普通和 Controlled SimRL 的思考预算默认都是 512 tokens。此前的模拟器保真度实验使用 1024。每次调用的总输出上限是 8192 tokens，其中包括思考和最终回复。
 

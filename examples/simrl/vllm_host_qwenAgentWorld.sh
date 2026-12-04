@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # Host Qwen-AgentWorld for LWM rollout_test (vllm_client default: localhost:8000).
-# Weights: $CODE/Qwen-AgentWorld-35B-A3B. Env: $CODE/miniconda3/envs/lwm.
+# Usage: bash vllm_host_qwenAgentWorld.sh [MODEL_DIRECTORY] [vllm serve options...]
 set -euo pipefail
 
 HERE=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 CODE=$(cd "$HERE/../../.." && pwd)
 MODEL="${LWM_MODEL_PATH:-$CODE/Qwen-AgentWorld-35B-A3B}"
-if [[ -z "${LWM_VLLM_BIN:-}" && -x "$CODE/miniconda3/envs/lwm/bin/vllm" ]]; then
-  LWM_VLLM_BIN="$CODE/miniconda3/envs/lwm/bin/vllm"
+if [[ $# -gt 0 && $1 != -* ]]; then
+  MODEL=$1
+  shift
+fi
+if [[ -z "${LWM_VLLM_BIN:-}" ]]; then
+  if [[ -n "${CONDA_PREFIX:-}" && -x "$CONDA_PREFIX/bin/vllm" ]]; then
+    LWM_VLLM_BIN="$CONDA_PREFIX/bin/vllm"
+  elif [[ -x "$CODE/miniconda3/envs/lwm/bin/vllm" ]]; then
+    LWM_VLLM_BIN="$CODE/miniconda3/envs/lwm/bin/vllm"
+  fi
 fi
 VLLM=$(command -v "${LWM_VLLM_BIN:-vllm}" || true)
 PORT="${LWM_VLLM_PORT:-8000}"
@@ -22,9 +30,23 @@ if [[ ! -x "$VLLM" ]]; then
   exit 1
 fi
 
+vllm_prefix=$(cd "$(dirname -- "$VLLM")/.." && pwd -P)
+if [[ -z "${CUDA_HOME:-}" && -x "$vllm_prefix/bin/nvcc" ]]; then
+  export CUDA_HOME="$vllm_prefix"
+fi
+# FlashInfer links with -lcuda. Conda and system toolkits use different stub directories.
+if [[ -n "${CUDA_HOME:-}" ]]; then
+  for stubs in "$CUDA_HOME/lib/stubs" "$CUDA_HOME/targets/$(uname -m)-linux/lib/stubs" "$CUDA_HOME/lib64/stubs"; do
+    if [[ -f "$stubs/libcuda.so" ]]; then
+      export LIBRARY_PATH="$stubs${LIBRARY_PATH:+:$LIBRARY_PATH}"
+      break
+    fi
+  done
+fi
+
 # FlashInfer's GDN JIT kernel needs GLIBCXX_3.4.32 but the host libstdc++ stops
 # at 3.4.30: preload the runtime from the env that owns $VLLM, or refuse to start.
-vllm_lib="$(cd "$(dirname -- "$VLLM")/.." && pwd -P)/lib"
+vllm_lib="$vllm_prefix/lib"
 # shellcheck source=./vllm_runtime_env.sh
 if [[ -n "${LWM_VLLM_LIBDIR:-}" || -r "$vllm_lib/libstdc++.so.6" ]]; then
   export LWM_VLLM_LIBDIR="${LWM_VLLM_LIBDIR:-$vllm_lib}"
