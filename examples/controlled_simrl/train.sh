@@ -23,4 +23,4 @@ export CONTROLLED_WORKER="$here/worker.sh"
 export CONTROLLED_APPWORLD_ROOT=${CONTROLLED_APPWORLD_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl}
 export CONTROL_PROFILE
 CONTROL_PROFILE=$(realpath -e "${CONTROL_PROFILE:-$here/controls.json}")
-exec bash "$verl_root/run_dapo_appworld_simrl.sh" '++ray_kwargs.ray_init.address=local' "$@"
+exec bash "$verl_root/run_dapo_appworld_simrl.sh" "$@"

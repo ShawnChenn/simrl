@@ -37,6 +37,23 @@ logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "INFO"))
 
 
+def _resolve_ray_init_kwargs(kwargs: dict) -> dict:
+    """Use node resource counts only when starting a local Ray instance."""
+    kwargs = kwargs.copy()
+    address = kwargs.get("address")
+    if address in (None, "auto"):
+        address = os.environ.get("RAY_ADDRESS") or address
+    resource_keys = ("num_cpus", "num_gpus")
+    if address not in (None, "local"):
+        for key in resource_keys:
+            if kwargs.pop(key, None) is not None:
+                logger.info("Ray will use the existing cluster's %s.", key)
+    elif address is None and any(kwargs.get(key) is not None for key in resource_keys):
+        # Without an explicit address, Ray also looks for a previously started cluster.
+        kwargs["address"] = "local"
+    return kwargs
+
+
 # Define a function to run the PPO-like training process
 def run_ppo(config, task_runner_class) -> None:
     """Initialize Ray cluster and run distributed PPO training process.
@@ -81,9 +98,11 @@ def run_ppo(config, task_runner_class) -> None:
         # user's ray_kwargs.ray_init.runtime_env, so the user's config wins on conflicts.
         platform_runtime_env = get_platform().get_ray_init_kwargs().get("runtime_env", {})
         runtime_env = OmegaConf.merge(default_runtime_env, platform_runtime_env, runtime_env_kwargs)
-        ray_init_kwargs = OmegaConf.create({**ray_init_kwargs, "runtime_env": runtime_env})
+        ray_init_kwargs = _resolve_ray_init_kwargs(
+            OmegaConf.to_container(OmegaConf.create({**ray_init_kwargs, "runtime_env": runtime_env}))
+        )
         print(f"ray init kwargs: {ray_init_kwargs}")
-        ray.init(**OmegaConf.to_container(ray_init_kwargs))
+        ray.init(**ray_init_kwargs)
 
     # Create a remote instance of the TaskRunner class, and
     # Execute the `run` method of the TaskRunner instance remotely and wait for it to complete
