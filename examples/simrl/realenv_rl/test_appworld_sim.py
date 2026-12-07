@@ -5,13 +5,15 @@ import json
 import sqlite3
 import unittest
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, patch
 
 from .appworld_sim import SimulatedEpisode, simulator_config
 from .appworld_state import canonical
 from .aw_worker import Environment
-from .lwm_env import SimulatorError
+from .lwm_env import SimulatorError, TransientSimulatorError, complete_chat
 
 
 class SimRLTest(unittest.TestCase):
@@ -168,10 +170,51 @@ class SimRLTest(unittest.TestCase):
         self.assertEqual(replay.call_count, 2)
 
     def test_service_outage_propagates(self):
-        self.endpoint.side_effect = SimulatorError("HTTP 503")
-        with self.assertRaisesRegex(SimulatorError, "503"):
+        self.sim.config["retries"] = 1
+        self.endpoint.side_effect = TransientSimulatorError("HTTP 503")
+        with patch("realenv_rl.appworld_sim.time.sleep") as sleep, \
+             self.assertRaisesRegex(TransientSimulatorError, "exhausted 2 LWM"):
             self.worker.call("simple_note__create_note", {})
+        sleep.assert_called_once()
+        self.assertEqual(self.endpoint.call_count, 2)
         self.assertEqual(self.sim.history, [])
+        self.assertEqual(self.sim.state["simple_note"]["notes"], {})
+
+    def test_transient_retry_commits_and_replays_once(self):
+        self.sim.config["retries"] = 1
+        self.result({"message": "sim-created"}, {"notes": {"1": self.note}})
+        self.endpoint.side_effect = [TransientSimulatorError("timed out"), self.endpoint.return_value]
+        with patch("realenv_rl.appworld_sim.time.sleep"):
+            observed = self.worker.call("simple_note__create_note", {})
+        self.assertEqual(observed, {"message": "sim-created"})
+        first, retry = self.endpoint.call_args_list
+        self.assertEqual(first, retry)
+        self.assertEqual(self.sim.lwm_calls, 2)
+        self.assertEqual(self.sim.state["simple_note"]["notes"], {"1": self.note})
+        replay = Mock()
+        self.sim.replay(replay)
+        replay.assert_called_once()
+
+    def test_permanent_request_error_skips_retry(self):
+        self.sim.config["retries"] = 1
+        self.endpoint.side_effect = SimulatorError("HTTP 400")
+        with self.assertRaisesRegex(SimulatorError, "400"):
+            self.worker.call("simple_note__create_note", {})
+        self.endpoint.assert_called_once()
+        self.assertEqual(self.sim.history, [])
+
+    def test_http_client_classifies_transient_failures(self):
+        url = "http://localhost:1/v1/chat/completions"
+        for cause in (TimeoutError("timed out"), URLError(TimeoutError("timed out")),
+                      HTTPError(url, 503, "unavailable", {}, BytesIO(b""))):
+            with self.subTest(cause=cause), patch("realenv_rl.lwm_env.urlopen", side_effect=cause):
+                with self.assertRaises(TransientSimulatorError):
+                    complete_chat(url, "model", [], 180, 32, "EMPTY")
+        with patch("realenv_rl.lwm_env.urlopen",
+                   side_effect=HTTPError(url, 400, "bad request", {}, BytesIO(b""))):
+            with self.assertRaises(SimulatorError) as failure:
+                complete_chat(url, "model", [], 180, 32, "EMPTY")
+        self.assertNotIsInstance(failure.exception, TransientSimulatorError)
 
 
 if __name__ == "__main__":

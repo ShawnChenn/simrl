@@ -4,7 +4,7 @@
   appworld_data: ${oc.env:APPWORLD_DATA}
   appworld_root: ${oc.env:CONTROLLED_APPWORLD_ROOT}
   pool_size: ${oc.env:POOL_SIZE,16}
-  appworld_timeout: ${oc.decode:${oc.env:APPWORLD_TIMEOUT,300}}
+  appworld_timeout: ${oc.decode:${oc.env:APPWORLD_TIMEOUT,420}}
   shaping: 0.25
   observation_chars: 4000
   max_turns: ${oc.env:MAX_TURNS,50}
@@ -20,4 +20,5 @@
     max_tokens: 8192
     thinking_budget: ${oc.decode:${oc.env:LWM_THINKING_BUDGET,512}}
     history_chars: ${oc.decode:${oc.env:LWM_HISTORY_CHARS,32000}}
-    timeout: 180
+    timeout: ${oc.decode:${oc.env:LWM_TIMEOUT,180}}
+    retries: ${oc.decode:${oc.env:LWM_RETRIES,1}}

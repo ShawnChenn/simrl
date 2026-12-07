@@ -63,9 +63,13 @@ class AppWorldAgentLoop(AgentLoopBase):
         super().__init__(*args, **kwargs)
         self.simulation = None
         if simulation is not None:
-            from realenv_rl.appworld_sim import simulator_config
+            from realenv_rl.appworld_sim import LWM_RETRY_DELAY_MAX, simulator_config
 
             self.simulation = simulator_config(**dict(simulation))
+            retries = self.simulation["retries"]
+            retry_budget = (retries + 1) * self.simulation["timeout"] + retries * LWM_RETRY_DELAY_MAX
+            if retries and float(appworld_timeout) <= retry_budget:
+                raise ValueError(f"APPWORLD_TIMEOUT must exceed {retry_budget:g}s for the configured LWM retries")
         self.shaping = float(shaping)
         self.observation_chars = int(observation_chars)
         self.max_new_tokens = int(max_new_tokens)
@@ -129,7 +133,8 @@ class AppWorldAgentLoop(AgentLoopBase):
             stage = "starting the AppWorld episode"
             settings = {"simulation": self.simulation} if simulate else {}
             if simulate and self.send_global_step:
-                settings["global_step"] = int(extra_info.get("global_step", 0))
+                # TransferQueue passes the trainer's step as per-rollout metadata.
+                settings["global_step"] = int(kwargs.get("global_steps", extra_info.get("global_step", 0)))
             context = await self._request(
                 worker, "start", task_id=task_id, experiment=episode_name(task_id), seed=seed, **settings,
             )
@@ -152,8 +157,8 @@ class AppWorldAgentLoop(AgentLoopBase):
             # (llm_server setdefaults min/max_global_steps); forward the episode's first/last
             # stamps into the loop output below.
 
-            stage = "generating the first response"
             for _ in range(self.max_turns):
+                stage = "generating a policy response"
                 with simple_timer("generate_sequences", metrics):
                     # wait_for: without a cap a wedged server-side call chain (Ray actor /
                     # load balancer, observed freezing the rollout) hangs the episode forever.
@@ -201,6 +206,7 @@ class AppWorldAgentLoop(AgentLoopBase):
                     if action["tool"] == "finish":
                         end = "finish"
                         break
+                    stage = f"calling AppWorld tool {action['tool']}"
                     with simple_timer("tool_calls", metrics):
                         observation = await self._request(worker, "call", **action)
 

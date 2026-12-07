@@ -1,10 +1,13 @@
 """AgentWorld observations and state transitions for AppWorld training."""
 
 import json
+import logging
 import math
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
+from random import SystemRandom
 
 from .appworld_prompt import (
     external_like_id, funding_card_at_start, funding_card_id, tool_contracts, transaction_visibility_at_start,
@@ -13,12 +16,17 @@ from .appworld_response import response_context
 from .appworld_state import TABLES, action_context, actor_id, apply_patch, canonical, fields, next_ids, row_patch, snapshot
 from .appworld_tools import local_observation
 from .eval_state import CONTRACT_PROMPTS, make_messages, response_format, unique_fields, invalid_constant
-from .lwm_env import DEFAULT_MODEL, complete_chat
+from .lwm_env import DEFAULT_MODEL, TransientSimulatorError, complete_chat
+
+
+logger = logging.getLogger(__name__)
+LWM_RETRY_DELAY_MAX = 2.0
+retry_rng = SystemRandom()
 
 
 def simulator_config(url="http://127.0.0.1:8000/v1", model=DEFAULT_MODEL, timeout=180,
                      max_tokens=8192, thinking_budget=1024, prompt="appworld-contract",
-                     history_chars=32000, reward_source="sim_state"):
+                     history_chars=32000, reward_source="sim_state", retries=0):
     if not 0 <= thinking_budget < max_tokens or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("SimRL requires 0 <= thinking budget < completion limit and a positive timeout")
     if reward_source not in {"sim_state", "replay"}:
@@ -27,9 +35,11 @@ def simulator_config(url="http://127.0.0.1:8000/v1", model=DEFAULT_MODEL, timeou
         raise ValueError(f"Unknown AppWorld simulator prompt: {prompt}")
     if history_chars < 0:
         raise ValueError("SimRL requires a non-negative simulator history budget")
+    if type(retries) is not int or retries < 0:
+        raise ValueError("SimRL requires a non-negative integer number of LWM retries")
     return dict(url=url, model=model, timeout=timeout, max_tokens=max_tokens,
                 thinking_budget=thinking_budget, presence_penalty=0, prompt=prompt,
-                history_chars=history_chars, reward_source=reward_source)
+                history_chars=history_chars, reward_source=reward_source, retries=retries)
 
 
 @lru_cache(maxsize=1)
@@ -195,11 +205,23 @@ class SimulatedEpisode:
             return local
         messages, projection = self.messages(tool, arguments)
         cfg = self.config
-        self.lwm_calls += 1
-        choice = complete_chat(cfg["url"].rstrip("/") + "/chat/completions", cfg["model"], messages,
-                               cfg["timeout"], cfg["max_tokens"], os.environ.get("LWM_API_KEY", "EMPTY"),
-                               response_format=response_format(projection, True),
-                               thinking_token_budget=cfg["thinking_budget"], presence_penalty=cfg["presence_penalty"])
+        attempts = 1 + cfg.get("retries", 0)
+        for attempt in range(1, attempts + 1):
+            self.lwm_calls += 1
+            try:
+                choice = complete_chat(
+                    cfg["url"].rstrip("/") + "/chat/completions", cfg["model"], messages,
+                    cfg["timeout"], cfg["max_tokens"], os.environ.get("LWM_API_KEY", "EMPTY"),
+                    response_format=response_format(projection, True),
+                    thinking_token_budget=cfg["thinking_budget"], presence_penalty=cfg["presence_penalty"],
+                )
+                break
+            except TransientSimulatorError as exc:
+                if attempt == attempts:
+                    raise TransientSimulatorError(f"{tool}: {exc}; exhausted {attempts} LWM attempt(s)") from exc
+                logger.warning("%s: %s. Retrying LWM request (%d/%d).", tool, exc, attempt + 1, attempts)
+                # AppWorld seeds the rollout. Use independent jitter for concurrent workers.
+                time.sleep(retry_rng.uniform(0.25, LWM_RETRY_DELAY_MAX))
         try:
             if choice.get("finish_reason") != "stop":
                 raise ValueError(f"completion ended with {choice.get('finish_reason')}")

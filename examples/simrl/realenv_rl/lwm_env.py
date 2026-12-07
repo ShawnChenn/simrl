@@ -4,8 +4,8 @@ import hashlib
 import json
 import os
 import random
-from http.client import HTTPException
-from urllib.error import HTTPError
+from http.client import HTTPException, IncompleteRead
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .appworld_tools import local_observation
@@ -20,6 +20,10 @@ CLOSE = "</predicted_observation>"
 
 class SimulatorError(RuntimeError):
     pass
+
+
+class TransientSimulatorError(SimulatorError):
+    """The simulator service may be able to serve the same request again."""
 
 
 class ObservationError(SimulatorError):
@@ -70,8 +74,14 @@ def complete_chat(url, model, messages, timeout, max_tokens, api_key, **generati
     except HTTPError as exc:
         detail = http_error_detail(exc, api_key)
         suffix = f" ({detail})" if detail else ""
-        raise SimulatorError(f"LWM returned HTTP {exc.code}{suffix}") from exc
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        error = TransientSimulatorError if exc.code in {429, 502, 503, 504} else SimulatorError
+        raise error(f"LWM returned HTTP {exc.code}{suffix}") from exc
+    except (OSError, HTTPException) as exc:
+        cause = exc.reason if isinstance(exc, URLError) else exc
+        transient = isinstance(cause, (TimeoutError, ConnectionError, IncompleteRead))
+        error = TransientSimulatorError if transient else SimulatorError
+        raise error(f"LWM request failed: {cause} ({type(cause).__name__}, socket timeout {timeout:g}s)") from exc
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise SimulatorError(f"LWM request failed: {exc}") from exc
 
 

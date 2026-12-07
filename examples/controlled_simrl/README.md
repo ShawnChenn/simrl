@@ -9,9 +9,11 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh
 bash examples/controlled_simrl/train.sh
 ```
 
-The existing launcher defaults to simulator GPUs 0–3 and policy GPUs 4–7. It accepts the same environment and Hydra overrides. Set `CONTROL_PROFILE=/absolute/path/to/controls.json` to select a different experiment. Worker logs and native replay state are under `${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl` by default. Override that with `CONTROLLED_APPWORLD_ROOT`. For slower network filesystems, `APPWORLD_DATA` can point to a node-local copy of the AppWorld data directory.
+The launcher uses the active Python environment and starts a local Ray instance. It discovers an installed `appworld-42b5bcf` next to the checkout and falls back to the default user installation. `APPWORLD_RUNTIME`, `APPWORLD_PYTHON` and `APPWORLD_DATA` can select another installation. The default GPU split is simulator 0–3 and policy 4–7, with eight AppWorld subprocesses per agent worker. Use `CONTROL_PROFILE=/absolute/path/to/controls.json` to select a different experiment. Worker logs and native replay state default to `${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl` and can be moved with `CONTROLLED_APPWORLD_ROOT`.
 
 Every model-backed tool call sends three private prompt sections. The initial state supplies the task's API schemas, enabled apps and simulated clock. The environment summary includes actor-scoped database projections, current session and permission facts, service availability and recent history. The instructions identify the current action, per-turn controls and task-specific terminal requirements. The task agent receives the original AppWorld instruction and the delivered observations.
+
+Controlled rollouts allow one retry for a transient LWM transport error or HTTP 429, 502, 503 or 504. Both attempts use the same prompt and only the accepted completion reaches state commit and native replay. The defaults are `LWM_TIMEOUT=180` seconds per socket attempt, `LWM_RETRIES=1` and `APPWORLD_TIMEOUT=420` seconds for the worker RPC. If you raise the LWM timeout or retry count, allow enough time for all attempts and backoff in `APPWORLD_TIMEOUT`. Retry logs appear in the AppWorld worker logs. If the service stays unavailable, TransferQueue marks the rollout group failed.
 
 ## Control profile
 
