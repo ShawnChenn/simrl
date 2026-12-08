@@ -7,7 +7,7 @@ verl_root=$(cd "$here/../.." && pwd)
 code=$(dirname "$verl_root")
 
 export PYBIN=${PYBIN:-python}
-export POOL_SIZE=${POOL_SIZE:-8}
+export POOL_SIZE=${POOL_SIZE:-16}
 
 runtime="$code/appworld-42b5bcf"
 if [[ -z "${APPWORLD_RUNTIME:-}" && -x "$runtime/.venv/bin/python" \
