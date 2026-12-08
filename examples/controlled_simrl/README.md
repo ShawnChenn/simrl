@@ -13,6 +13,8 @@ The launcher uses the active Python environment and starts a local Ray instance 
 
 Every model-backed tool call sends three private prompt sections. The initial state supplies the current API schema, enabled apps and simulated clock. The worker uses its local API catalog for tool discovery. The environment summary includes actor-scoped database projections, current session and permission facts, service availability and recent history. The instructions identify the current action, per-turn controls and task-specific terminal requirements. The task agent receives the original AppWorld instruction and the delivered observations.
 
+The actor uses verl's PyTorch fused LM head for both old-policy log probabilities and actor updates. It computes vocabulary logits in 512-token chunks and recomputes them during backpropagation to reduce peak GPU memory with the default 32,768-token response budget.
+
 Controlled rollouts allow one retry for a transient LWM transport error or HTTP 429, 502, 503 or 504. Both attempts use the same prompt and only the accepted completion reaches state commit and native replay. The defaults are `LWM_TIMEOUT=180` seconds per socket attempt, `LWM_RETRIES=1` and `APPWORLD_TIMEOUT=420` seconds for the worker RPC. If you raise the LWM timeout or retry count, allow enough time for all attempts and backoff in `APPWORLD_TIMEOUT`. Retry logs appear in the AppWorld worker logs. If the service stays unavailable, TransferQueue marks the rollout group failed.
 
 ## Control profile
