@@ -107,7 +107,9 @@ class ControlledSimRLTest(unittest.TestCase):
         self.assertEqual(len(self.prompts), 1)
         prompt = self.prompts[0]
         self.assertEqual(set(prompt), {"initial_state", "environment_summary", "controllable_simulation_instructions"})
-        self.assertIn("parameters", prompt["initial_state"]["tool_schemas"][COMPLETE])
+        tool_schemas = prompt["initial_state"]["tool_schemas"]
+        self.assertEqual(set(tool_schemas), {COMPLETE})
+        self.assertIn("parameters", tool_schemas[COMPLETE])
         self.assertIn("supervisor", prompt["environment_summary"]["database_row_counts"])
         instruction = prompt["controllable_simulation_instructions"]
         self.assertEqual(instruction["turn"], 2)

@@ -181,7 +181,10 @@ class ControlledEpisode(SimulatedEpisode):
         app = tool.split("__")[0]
         token = arguments.get("access_token")
         payload = {
-            "initial_state": {"server_configuration": self.server, "tool_schemas": self.tools},
+            "initial_state": {
+                "server_configuration": self.server,
+                "tool_schemas": {tool: self.tools[tool]},
+            },
             "environment_summary": {
                 "database_row_counts": {
                     name: {table: len(rows) for table, rows in state.items()} for name, state in self.state.items()
