@@ -15,6 +15,7 @@
 The abstract base class defining the interface for model training engines.
 """
 
+import logging
 import os
 from abc import abstractmethod
 from contextlib import nullcontext
@@ -25,6 +26,8 @@ from tensordict import TensorDict
 
 from verl.utils.device import get_device_name, get_vendor
 from verl.utils.tensordict_utils import maybe_fix_3d_position_ids
+
+logger = logging.getLogger(__name__)
 
 
 class BaseEngine:
@@ -347,8 +350,14 @@ class BaseEngineCtx:
         self._context_switch(get_device_name())
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self._context_switch("cpu")
-        self.engine.mode = None
+        try:
+            self._context_switch("cpu")
+        except Exception:
+            if exc_val is None:
+                raise
+            logger.exception("Engine CPU offload failed while handling the original error")
+        finally:
+            self.engine.mode = None
 
 
 class EngineRegistry:

@@ -8,6 +8,10 @@ code=$(dirname "$verl_root")
 
 export PYBIN=${PYBIN:-python}
 export POOL_SIZE=${POOL_SIZE:-16}
+# Reduce peak decoder activation memory on 80 GB policy GPUs.
+export MAX_PROMPT_LENGTH=${MAX_PROMPT_LENGTH:-4096}
+export MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-16384}
+export PPO_MAX_TOKEN_LEN_PER_GPU=${PPO_MAX_TOKEN_LEN_PER_GPU:-$((MAX_PROMPT_LENGTH + MAX_RESPONSE_LENGTH))}
 
 runtime="$code/appworld-42b5bcf"
 if [[ -z "${APPWORLD_RUNTIME:-}" && -x "$runtime/.venv/bin/python" \
