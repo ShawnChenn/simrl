@@ -206,8 +206,10 @@ class SimulatedEpisode:
         messages, projection = self.messages(tool, arguments)
         cfg = self.config
         attempts = 1 + cfg.get("retries", 0)
+        prompt_chars = sum(len(message["content"]) for message in messages)
         for attempt in range(1, attempts + 1):
             self.lwm_calls += 1
+            started = time.monotonic()
             try:
                 choice = complete_chat(
                     cfg["url"].rstrip("/") + "/chat/completions", cfg["model"], messages,
@@ -215,13 +217,20 @@ class SimulatedEpisode:
                     response_format=response_format(projection, True),
                     thinking_token_budget=cfg["thinking_budget"], presence_penalty=cfg["presence_penalty"],
                 )
-                break
             except TransientSimulatorError as exc:
                 if attempt == attempts:
-                    raise TransientSimulatorError(f"{tool}: {exc}; exhausted {attempts} LWM attempt(s)") from exc
+                    raise TransientSimulatorError(
+                        f"{tool}: {exc}; exhausted {attempts} LWM attempt(s), prompt_chars={prompt_chars}"
+                    ) from exc
                 logger.warning("%s: %s. Retrying LWM request (%d/%d).", tool, exc, attempt + 1, attempts)
                 # AppWorld seeds the rollout. Use independent jitter for concurrent workers.
                 time.sleep(retry_rng.uniform(0.25, LWM_RETRY_DELAY_MAX))
+            else:
+                elapsed = time.monotonic() - started
+                if elapsed >= 30:
+                    logger.warning("Slow LWM reply tool=%s elapsed=%.1fs attempt=%d/%d prompt_chars=%d",
+                                   tool, elapsed, attempt, attempts, prompt_chars)
+                break
         try:
             if choice.get("finish_reason") != "stop":
                 raise ValueError(f"completion ended with {choice.get('finish_reason')}")

@@ -4,6 +4,7 @@
   appworld_data: ${oc.env:APPWORLD_DATA}
   appworld_root: ${oc.env:CONTROLLED_APPWORLD_ROOT}
   pool_size: ${oc.env:POOL_SIZE,16}
+  lwm_max_inflight: ${oc.decode:${oc.env:LWM_MAX_INFLIGHT_PER_WORKER,8}}
   appworld_timeout: ${oc.decode:${oc.env:APPWORLD_TIMEOUT,420}}
   shaping: 0.25
   observation_chars: 4000

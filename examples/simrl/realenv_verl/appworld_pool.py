@@ -8,6 +8,7 @@ instead of once per episode.
 """
 
 import asyncio
+import itertools
 import os
 import sys
 import threading
@@ -29,36 +30,42 @@ QUEUE_TIMEOUT_FACTOR = 6
 class AppWorldPool:
     """Fixed-size pool of AppWorld workers, created on demand."""
 
-    def __init__(self, python: Path, data: Path, root: Path, size: int, timeout: float):
+    def __init__(self, python: Path, data: Path, root: Path, size: int, timeout: float, lwm_max_inflight=None):
         self.python, self.data, self.root = Path(python), Path(data), Path(root)
         self.size, self.timeout = int(size), float(timeout)
-        self._idle: asyncio.Queue = asyncio.Queue()
-        self._created = 0
-        self._lock = asyncio.Lock()
+        limit = self.size if lwm_max_inflight is None else int(lwm_max_inflight)
+        if min(self.size, limit) < 1:
+            raise ValueError("AppWorld pool size and LWM concurrency must be positive")
+        self.lwm_slots = asyncio.Semaphore(limit)
+        self._next_index = itertools.count()
+        # Each free slot contains a reusable worker or permission to spawn one.
+        self._idle = asyncio.LifoQueue(maxsize=self.size)
+        for _ in range(self.size):
+            self._idle.put_nowait(None)
 
     async def acquire(self) -> Worker:
-        """Borrow an idle worker, spawning one while the pool is below its size.
+        """Borrow a slot and spawn only when it has no live worker."""
+        worker = await asyncio.wait_for(self._idle.get(), timeout=self.timeout * QUEUE_TIMEOUT_FACTOR)
+        if worker is not None:
+            return worker
 
-        Both waits are bounded, and spawning happens outside the lock: a slow spawn (the child
-        imports appworld from a network filesystem) must not hold the lock, or one wedged spawn
-        blocks every other trajectory in this actor forever.
-        """
-        async with self._lock:
-            spawn_index = None
-            if self._idle.empty() and self._created < self.size:
-                spawn_index = self._created
-                self._created += 1
+        spawn = asyncio.get_running_loop().run_in_executor(None, self._spawn, next(self._next_index))
+        try:
+            return await asyncio.wait_for(asyncio.shield(spawn), timeout=self.timeout)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            # Cancelling the wait cannot stop the spawn thread. Recover its result for the next borrower.
+            spawn.add_done_callback(self._recover_spawn)
+            raise
+        except Exception:
+            self._idle.put_nowait(None)
+            raise
 
-        if spawn_index is not None:
-            try:
-                return await asyncio.wait_for(
-                    asyncio.to_thread(self._spawn, spawn_index), timeout=self.timeout
-                )
-            except BaseException:
-                async with self._lock:
-                    self._created -= 1
-                raise
-        return await asyncio.wait_for(self._idle.get(), timeout=self.timeout * QUEUE_TIMEOUT_FACTOR)
+    def _recover_spawn(self, spawn):
+        try:
+            worker = spawn.result()
+        except (Exception, asyncio.CancelledError):
+            worker = None
+        self._idle.put_nowait(worker)
 
     def _spawn(self, index: int) -> Worker:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -69,30 +76,31 @@ class AppWorldPool:
     def release(self, worker: Worker) -> None:
         self._idle.put_nowait(worker)
 
-    def discard(self, worker: Worker) -> None:
+    async def discard(self, worker: Worker) -> None:
         """Drop a worker whose episode failed, so a later trajectory gets a fresh process."""
         try:
-            worker.__exit__(None, None, None)
+            await asyncio.to_thread(worker.__exit__, None, None, None)
         except Exception:
             pass
-        self._created -= 1
+        finally:
+            self._idle.put_nowait(None)
 
 
 _pools: dict[tuple, AppWorldPool] = {}
 _pools_lock = threading.Lock()
 
 
-def get_pool(python, data, root, size, timeout) -> AppWorldPool:
+def get_pool(python, data, root, size, timeout, lwm_max_inflight=None) -> AppWorldPool:
     """Return this process's pool for the given settings, creating it once.
 
     Keyed by settings rather than kept as a single global so a process that is handed a
     different AppWorld installation or run directory does not silently reuse the wrong one.
     """
-    key = (str(python), str(data), str(root), int(size), float(timeout))
+    key = (str(python), str(data), str(root), int(size), float(timeout), lwm_max_inflight)
     with _pools_lock:
         pool = _pools.get(key)
         if pool is None:
-            pool = AppWorldPool(python, data, root, size, timeout)
+            pool = AppWorldPool(python, data, root, size, timeout, lwm_max_inflight)
             _pools[key] = pool
         return pool
 
