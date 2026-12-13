@@ -21,7 +21,7 @@ fi
 export MODEL_PATH=${MODEL_PATH:-$code/Qwen3.5-9B}
 export SIMRL_REWARD_SOURCE=${SIMRL_REWARD_SOURCE:-sim_state}
 # Avoid auto-resuming a checkpoint trained with a different objective or budget.
-export EXPERIMENT_NAME=${EXPERIMENT_NAME:-qwen35_9b_appworld_controlled_${SIMRL_REWARD_SOURCE}_${MAX_RESPONSE_LENGTH}_dapo}
+export EXPERIMENT_NAME=${EXPERIMENT_NAME:-qwen35_9b_appworld_controlled_mix5_${SIMRL_REWARD_SOURCE}_${MAX_RESPONSE_LENGTH}_dapo}
 export AGENT_CONFIG="$here/agent_loop.yaml"
 export CONTROLLED_WORKER="$here/worker.sh"
 export CONTROLLED_APPWORLD_ROOT=${CONTROLLED_APPWORLD_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl}

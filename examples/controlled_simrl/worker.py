@@ -21,6 +21,7 @@ import sys
 import traceback
 
 from controlled_episode import ControlledEpisode, load_profile
+from interventions import start_session
 from realenv_rl.aw_worker import Environment
 
 
@@ -32,6 +33,8 @@ class ControlledEnvironment(Environment):
             profile = load_profile(os.environ["CONTROL_PROFILE"])
             self.global_step = global_step
             self.simulation = ControlledEpisode(self.world, self.tools, simulation, profile, step=global_step)
+            if self.simulation.kind == "initial_state":
+                start_session(self.simulation, context, self.native_call)
         return context
 
     def score(self):
@@ -41,10 +44,12 @@ class ControlledEnvironment(Environment):
             if self.simulation.reward_source == "replay":
                 score["success"] = evaluator_success and self.simulation.meets_terminal_controls()
             score["intervened"] = self.simulation.intervened
+            score["control_kind"] = self.simulation.kind
             score["control_applied"] = bool(self.simulation.control_history)
             # Include groups that DAPO will discard. Keep stdout reserved for the RPC.
             stats = {
                 "step": self.global_step,
+                "control_tools": [event["tool"] for event in self.simulation.control_history],
                 "task_id": self.world.task_id,
                 "tool_calls": self.simulation.turn,
                 "gate_rejected": evaluator_success and not score["success"],

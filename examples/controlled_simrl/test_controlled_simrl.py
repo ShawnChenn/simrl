@@ -29,6 +29,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "simrl"))
 
 from controlled_episode import ControlledEpisode, intervenes, intervention_rate, load_profile, task_controls
+from interventions import BROWSE, DETAILS, before_read, select_kind, verify_result
 from realenv_rl.appworld_sim import simulator_config
 from realenv_rl.paths import APPWORLD_DATA as DATA
 from realenv_rl.paths import APPWORLD_PYTHON
@@ -57,27 +58,69 @@ class StubSimulator(BaseHTTPRequestHandler):
 
 
 class ControlScheduleTest(unittest.TestCase):
-    def test_default_schedule_and_one_fault(self):
+    def test_default_schedule_and_mix(self):
         defaults = load_profile(HERE / "controls.json")["default"]
-        self.assertEqual(len(defaults["turns"]), 1)
+        self.assertFalse(defaults["turns"])
         schedule = defaults["intervention"]
         for step, rate in [(1, 0), (20, 0), (25, 0.05), (30, 0.1), (40, 0.2), (50, 0.2)]:
             self.assertAlmostEqual(intervention_rate(schedule, step), rate)
         share = sum(intervenes(f"task_{i}", 50, schedule) for i in range(4000)) / 4000
         self.assertAlmostEqual(share, 0.2, delta=0.03)
 
-    def test_default_profile_rejects_only_third_call_across_group(self):
+        mix = schedule["mix"]
+        self.assertEqual(mix, {"initial_state": 35, "shortcut": 30, "verification": 20, "recovery": 10, "replan": 5})
+        draws = [select_kind(f"task_{i}:50", mix) for i in range(10000)]
+        for kind, weight in mix.items():
+            self.assertAlmostEqual(draws.count(kind) / 10000, weight / 100, delta=0.015)
+        for invalid in ({}, {"other": 100}, {"recovery": -1, "shortcut": 101}, {"shortcut": True}):
+            with self.assertRaises(ValueError):
+                select_kind("a", invalid)
+
+    def test_default_profile_group_consistency(self):
         profile = load_profile(HERE / "controls.json")
         schedule = profile["default"]["intervention"]
         step = next(i for i in range(40, 140) if intervenes(TASK, i, schedule))
         task = SimpleNamespace(app_descriptions={}, datetime=SimpleNamespace(isoformat=lambda: ""))
         world = SimpleNamespace(task_id=TASK, task=task)
         with patch.dict(os.environ, APPWORLD_ROOT=str(HERE)), patch("realenv_rl.appworld_sim.contracts"):
-            for current, expected in [(20, []), (step, [3]), (step, [3])]:
+            for current in [20] + [step] * 8:
                 sim = ControlledEpisode(world, {COMPLETE: {}}, simulator_config(), profile, step=current)
                 self.assertEqual(sim.reward_source, "sim_state")
-                failures = [i for i in range(1, 6) if "error" in sim.call("list_apis", {"app": "supervisor"})]
-                self.assertEqual(failures, expected)
+                expected = "clean" if current == 20 else select_kind(f"{TASK}:{step}", schedule["mix"])
+                self.assertEqual(sim.kind, expected)
+                for _ in range(5):
+                    self.assertNotIn("error", sim.call("list_apis", {"app": "supervisor"}))
+
+    def test_directory_replanning_requires_nonrecursive_traversal(self):
+        tool = "file_system__show_directory"
+        params = {"properties": {"recursive": {}, "substring": {}}}
+        episode = SimpleNamespace(
+            kind="replan",
+            tools={tool: {"parameters": params}},
+            contracts={tool: {"method": "GET"}},
+            blocked_filter=None,
+        )
+        for args in ({}, {"recursive": True}):
+            self.assertIn("recursive=false", before_read(episode, tool, args)["error"])
+        self.assertFalse(before_read(episode, tool, {"recursive": False, "substring": "a"}))
+        params["required"] = ["recursive"]
+        self.assertFalse(before_read(episode, tool, {"recursive": True}))
+
+    def test_missing_information_preserves_raw_history(self):
+        tool = "simple_note__search_notes"
+        raw = [{"note_id": 9, "title": "sample"}]
+        self.assertEqual(verify_result({}, tool, raw, TASK), {"status": "result_withheld"})
+        partial = verify_result({"simple_note__show_note": {}}, tool, raw, TASK)
+        self.assertEqual(raw, [{"note_id": 9, "title": "sample"}])
+        self.assertEqual(partial, [{"note_id": 9, "missing_field": "title", "verify_with": "simple_note__show_note"}])
+        for failure in (None, [], {"message": "invalid"}, {"error": "invalid"}):
+            self.assertIs(verify_result({}, tool, failure, TASK), failure)
+
+    def test_mix_cannot_stack_turn_rules(self):
+        profile = load_profile(HERE / "controls.json")
+        overrides = {"turns": [{"turn": 1, "withhold": True}]}
+        with self.assertRaisesRegex(ValueError, "explicit delivery"):
+            task_controls({**profile, "tasks": {TASK: overrides}}, TASK, {COMPLETE: {}})
 
     def test_profile_rate_validation_and_legacy_default(self):
         profile = load_profile(HERE / "controls.json")
@@ -116,6 +159,12 @@ class ControlledSimRLTest(unittest.TestCase):
         profile = json.loads((HERE / "controls.json").read_text())
         # Exercise legacy multi-turn profiles and replay gates independently of production defaults.
         profile["default"]["intervention"] = {"start_step": 25, "full_step": 45}
+        profile["tasks"]["c901732_1"]["tool_controls"]["spotify__search_albums"]["first"] = {"withhold": True}
+        profile["tasks"]["771d8fc_3"]["tool_controls"]["phone__search_voice_messages"]["first"] = {
+            "error": "Voice message search temporarily unavailable. Retry the request."
+        }
+        for name in ("show_playlist", "show_playlist_library", "search_playlists"):
+            profile["tasks"]["c901732_2"]["tool_controls"]["spotify__" + name]["response_format"] = "member_order"
         profile["tasks"][TASK] = {
             "turns": [
                 {"turn": 1, "error": "busy"},
@@ -212,6 +261,126 @@ class ControlledSimRLTest(unittest.TestCase):
         score = self.worker.request("score")
         self.assertEqual(score["goal_fraction"], 1)
         self.assertFalse(score["success"])
+
+    def test_documented_alternative_paths(self):
+        docs = {
+            path.stem + "__" + name: doc
+            for path in (DATA / "api_docs/standard").glob("*.json")
+            for name, doc in json.loads(path.read_text()).items()
+        }
+        for tool, filters in BROWSE.items():
+            self.assertEqual(docs[tool]["method"], "GET")
+            params = {p["name"]: p for p in docs[tool]["parameters"]}
+            self.assertTrue(all(not params[name]["required"] for name in filters))
+            if tool != "file_system__show_directory":
+                self.assertIn("page_index", params)
+        for tool, (key, field, detail) in DETAILS.items():
+            self.assertEqual(docs[detail]["method"], "GET")
+            row = docs[tool]["response_schemas"]["success"][0]
+            self.assertIn(key, row)
+            self.assertIn(field, row)
+            self.assertIn(key, [p["name"] for p in docs[detail]["parameters"]])
+            result = docs[detail]["response_schemas"]["success"]
+            self.assertIn("songs" if field == "song_ids" else field, result)
+
+    def test_mix_worker(self):
+        profile_path = HERE / "controls.json"
+        schedule = load_profile(profile_path)["default"]["intervention"]
+
+        def start(kind, source="sim_state", task="c901732_2"):
+            self.prompts.clear()
+            self.responses.clear()
+            self.changes.clear()
+            step = next(
+                i
+                for i in range(40, 5000)
+                if intervenes(task, i, schedule) and select_kind(f"{task}:{i}", schedule["mix"]) == kind
+            )
+            return worker.request(
+                "start",
+                task_id=task,
+                experiment=f"mix_{task}_{kind}_{source}",
+                seed=42,
+                global_step=step,
+                simulation={**self.simulation, "reward_source": source},
+            )
+
+        def call(tool, **arguments):
+            return worker.request("call", tool=tool, arguments=arguments)
+
+        with (
+            patch.dict(os.environ, CONTROL_PROFILE=str(profile_path)),
+            Worker(HERE / "worker.sh", self.root, self.directory, "mix", 300) as worker,
+        ):
+            library = "spotify__show_playlist_library"
+            for source in ("sim_state", "replay"):
+                ctx = start("initial_state", source)
+                self.assertEqual(ctx["active_session"]["app"], "spotify")
+                token = ctx["active_session"]["access_token"]
+                call(library, access_token=token)
+                permissions = self.prompts[-1]["environment_summary"]["permissions"]
+                self.assertTrue(permissions["session_known_for_this_app"])
+                if source == "replay":
+                    call("spotify__play_music", access_token=token, song_id=180)
+                    call(COMPLETE, status="success")
+                score = worker.request("score")
+                self.assertTrue(score["control_applied"])
+                self.assertEqual(score["success"], source == "replay")
+
+            # A task without private API hints must still be scored by the ordinary sim_state evaluator.
+            session = start("initial_state", task=TASK)["active_session"]
+            call(library, access_token=session["access_token"])
+            self.assertNotIn("controllable_simulation_instructions", self.prompts[-1])
+            self.assertEqual(self.prompts[-1]["action"]["arguments"]["access_token"], "<session-token>")
+            self.changes[COMPLETE] = {"tasks": {"1": {"status": "success", "answer": self.answer}}}
+            call(COMPLETE, answer=self.answer)
+            score = worker.request("score")
+            self.assertTrue(score["success"])
+            self.assertEqual(score["reward_source"], "sim_state")
+            self.assertNotIn(session["access_token"], worker.log.read_text())
+
+            start("shortcut")
+            ids = list(range(1, 12))
+            self.responses[library] = [{"playlist_id": 3, "song_ids": ids}]
+            first = call(library, access_token="test")
+            self.assertCountEqual(first[0]["song_ids"], ids)
+            self.assertNotEqual(first[0]["song_ids"], ids)
+            self.assertEqual(first, call(library, access_token="test"))
+            self.assertTrue(worker.request("score")["control_applied"])
+
+            start("verification")
+            self.responses[library] = {"error": "invalid"}
+            self.assertIn("error", call(library, access_token="test"))
+            self.responses[library] = [{"playlist_id": 3, "song_ids": ids}]
+            partial = call(library, access_token="test")
+            self.assertNotIn("song_ids", partial[0])
+            self.assertEqual(partial[0]["verify_with"], "spotify__show_playlist")
+            self.assertEqual(call(library, access_token="test"), self.responses[library])
+            self.assertTrue(worker.request("score")["control_applied"])
+
+            start("recovery")
+            self.assertIn("Invalid arguments", call(library)["error"])
+            self.assertIn("apis", call("list_apis", app="spotify"))
+            self.assertIn("temporarily unavailable", call(library, access_token="test")["error"])
+            self.assertFalse(self.prompts)
+            self.assertNotIn("error", call(library, access_token="test"))
+            self.assertEqual(worker.request("score")["lwm_calls"], 1)
+
+            start("replan")
+            for _ in range(2):
+                self.assertIn("unavailable", call(library, access_token="test", query="pop")["error"])
+            self.assertFalse(self.prompts)
+            self.assertNotIn("error", call(library, access_token="test", page_index=0))
+            score = worker.request("score")
+            self.assertEqual(score["control_kind"], "replan")
+            self.assertTrue(score["control_applied"])
+            self.assertEqual(score["lwm_calls"], 1)
+
+            start("recovery")
+            call(COMPLETE, status="success")
+            score = worker.request("score")
+            self.assertTrue(score["intervened"])
+            self.assertFalse(score["control_applied"])
 
     def test_native_validation(self):
         self.start(simulated=False)

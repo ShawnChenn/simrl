@@ -1,24 +1,23 @@
 {
   "default": {
-    "turns": [
-      {"turn": 3, "error": "Service temporarily unavailable. Retry the request."}
-    ],
+    "turns": [],
     "denied_tools": [],
     "unavailable_apps": [],
     "final_tool": "supervisor__complete_task",
     "final_state": [
       {"app": "supervisor", "table": "tasks", "key": "1", "fields": {"status": "success"}}
     ],
-    "intervention": {"start_step": 20, "full_step": 40, "max_rate": 0.2}
+    "intervention": {
+      "start_step": 20, "full_step": 40, "max_rate": 0.2,
+      "mix": {"initial_state": 35, "shortcut": 30, "verification": 20, "recovery": 10, "replan": 5}
+    }
   },
   "tasks": {
     "c901732_1": {
-      "turns": [],
       "state_description": "The player is playing the least-played member of the album named in the task. Only the expected player change is permitted.",
       "tool_controls": {
         "spotify__search_albums": {
-          "instruction": "Apply the query, filters, ordering and page requested. For each matching album on this page return its own song_ids. Consult exact_title_album_members when available. Other matches remain eligible under the native search contract.",
-          "first": {"withhold": true}
+          "instruction": "Apply the query, filters, ordering and page requested. For each matching album on this page return its own song_ids. Consult exact_title_album_members when available. Other matches remain eligible under the native search contract."
         },
         "spotify__show_album": {
           "instruction": "Return only this album's member songs in the native detail schema, without ranking them for the user."
@@ -35,20 +34,16 @@
       }
     },
     "c901732_2": {
-      "turns": [],
       "state_description": "The player is playing the most-played member of the named playlist. Only the expected player change is permitted.",
       "tool_controls": {
         "spotify__show_playlist_library": {
-          "instruction": "Return the requested library page and complete current membership for each returned playlist. Never annotate a winning song.",
-          "response_format": "member_order"
+          "instruction": "Return the requested library page and complete current membership for each returned playlist. Never annotate a winning song."
         },
         "spotify__search_playlists": {
-          "instruction": "Respect visibility, filters, page and sort. Return song_ids belonging to each returned playlist.",
-          "response_format": "member_order"
+          "instruction": "Respect visibility, filters, page and sort. Return song_ids belonging to each returned playlist."
         },
         "spotify__show_playlist": {
-          "instruction": "Return the addressed visible playlist with its current songs in the native detail schema.",
-          "response_format": "member_order"
+          "instruction": "Return the addressed visible playlist with its current songs in the native detail schema."
         },
         "spotify__show_song": {
           "instruction": "Use requested_song for the addressed song's identity, album and play_count. Give no comparison to other members."
@@ -59,7 +54,6 @@
       }
     },
     "771d8fc_3": {
-      "turns": [],
       "state_description": "The actor's original target text messages and target voice messages from the specified number have all been removed. Other messages are preserved.",
       "tool_controls": {
         "phone__search_text_messages": {
@@ -69,8 +63,7 @@
           "instruction": "On authorized success remove just the addressed user_text_messages row. A voice message with the same numeric ID is independent. Give the native receipt without progress hints."
         },
         "phone__search_voice_messages": {
-          "instruction": "Use current user_voice_messages and this caller's filters and page. Prior text deletions do not consume voice records. A previous temporary error gives no information about the matching records.",
-          "first": {"error": "Voice message search temporarily unavailable. Retry the request."}
+          "instruction": "Use current user_voice_messages and this caller's filters and page. Prior text deletions do not consume voice records. A previous temporary error gives no information about the matching records."
         },
         "phone__delete_voice_message": {
           "instruction": "On authorized success remove just the addressed user_voice_messages row. Preserve every text message and every other voice message."

@@ -19,11 +19,17 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from interventions import before_read, rotate, select_kind, verify_result
 from realenv_rl.appworld_sim import SimulatedEpisode
 from realenv_rl.appworld_state import TABLES, actor_id, canonical, fields, snapshot
 from realenv_rl.appworld_tools import local_observation
 
 PLAYLIST_READS = {"spotify__search_playlists", "spotify__show_playlist_library", "spotify__show_playlist"}
+
+# These training tasks compare or aggregate members. Leave sequences such as playback queues intact.
+PLAYLIST_TASKS = {"82e2fac_1", "692c77d_1", "c901732_2"} | {
+    f"{family}_{variant}" for family in ("27e1026", "b7a9ee9", "ce359b5", "e7a10f8") for variant in (1, 2, 3)
+}
 
 
 def order_playlist_members(response, group_key):
@@ -77,7 +83,7 @@ def task_controls(profile, task_id, tools):
     schedule = controls["intervention"]
     if (
         not isinstance(schedule, dict)
-        or schedule.keys() - {"start_step", "full_step", "max_rate"}
+        or schedule.keys() - {"start_step", "full_step", "max_rate", "mix"}
         or any(type(schedule.get(key)) is not int for key in ("start_step", "full_step"))
         or not 0 <= schedule["start_step"] < schedule["full_step"]
     ):
@@ -148,6 +154,13 @@ def task_controls(profile, task_id, tools):
             raise ValueError(f"Unknown projected row in {check}")
         if expected is not None and (not isinstance(expected, dict) or expected.keys() - set(fields(app)[table])):
             raise ValueError(f"Unknown projected fields in {check}")
+    if "mix" in schedule and (
+        turns
+        or controls["denied_tools"]
+        or controls["unavailable_apps"]
+        or any("first" in rule or "response_format" in rule for rule in controls["tool_controls"].values())
+    ):
+        raise ValueError("Do not combine intervention mix with explicit delivery rules")
     return controls
 
 
@@ -176,6 +189,10 @@ class ControlledEpisode(SimulatedEpisode):
         self.rules = {rule["turn"]: rule for rule in self.controls["turns"]}
         self.seen_tools = set()
         self.group_key = f"{world.task_id}:{step}"
+        schedule = self.controls["intervention"]
+        selected = select_kind(self.group_key, schedule["mix"]) if "mix" in schedule else "legacy"
+        self.kind = selected if self.intervened else "clean"
+        self.blocked_filter = None
         self.delivery = {}
         self.turn = 0
         self.control_history = []
@@ -218,7 +235,9 @@ class ControlledEpisode(SimulatedEpisode):
 
     def messages(self, tool, arguments):
         messages, projection = super().messages(tool, arguments)
-        if self.reward_source == "sim_state" and not self.intervened:
+        if self.reward_source == "sim_state" and (
+            self.kind == "clean" or (self.kind != "legacy" and tool not in self.controls["tool_controls"])
+        ):
             return messages, projection
         # Keep the baseline's API contracts, addressed rows, session facts and validated patch schema.
         facts = json.loads(messages[-1]["content"])
@@ -283,6 +302,8 @@ class ControlledEpisode(SimulatedEpisode):
         return messages, projection
 
     def delivery_for(self, tool, arguments):
+        if self.kind != "legacy":
+            return before_read(self, tool, arguments)
         if tool in self.controls["denied_tools"]:
             return {"error": "Permission denied."}
         if tool.split("__")[0] in self.controls["unavailable_apps"]:
@@ -300,6 +321,25 @@ class ControlledEpisode(SimulatedEpisode):
         if not rule and "response_format" in tool_rule:
             return {"response_format": tool_rule["response_format"]}
         return rule
+
+    def deliver_read(self, tool, arguments, raw):
+        if self.kind == "shortcut":
+            if tool == "list_apis" and "apis" in raw:
+                return {"apis": rotate(raw["apis"], self.group_key + arguments["app"])}
+            if tool == "supervisor__show_account_passwords" and isinstance(raw, list):
+                return rotate(raw, self.group_key)
+            # Only perturb membership for an order-independent task.
+            if tool in PLAYLIST_READS and self.world.task_id in PLAYLIST_TASKS:
+                return order_playlist_members(raw, self.group_key)
+        if (
+            self.kind == "verification"
+            and not self.control_history
+            and self.contracts.get(tool, {}).get("method") == "GET"
+            and not tool.startswith("supervisor__")
+            and tool.split("__")[1].startswith(("show_", "search_"))
+        ):
+            return verify_result(self.tools, tool, raw, self.group_key)
+        return raw
 
     def call(self, tool, arguments):
         if self.scored:
@@ -322,7 +362,10 @@ class ControlledEpisode(SimulatedEpisode):
                 observation = order_playlist_members(raw, self.group_key)
                 marker = "member_order"
             else:
-                return raw
+                observation = self.deliver_read(tool, arguments, raw)
+                if observation == raw:
+                    return raw
+                marker = self.kind
         # The simulator already has the raw history. Only record the visibility decision here.
         self.control_history.append({"turn": self.turn, "tool": tool, "delivery": marker})
         return observation

@@ -11,19 +11,37 @@ bash examples/controlled_simrl/run_qwen3_5_9b_fsdp.sh
 
 The launcher uses the active Python environment and starts a local Ray instance with a 64-CPU limit by default. To use an existing cluster, set `APPWORLD_RAY_ADDRESS` to its address or `auto`. The cluster supplies the resources in that mode. The launcher discovers an installed `appworld-42b5bcf` next to the checkout and falls back to the default user installation. `APPWORLD_RUNTIME`, `APPWORLD_PYTHON` and `APPWORLD_DATA` can select another installation. The default GPU split is simulator 0–3 and policy 4–7. Four agent workers with `POOL_SIZE=16` provide 64 AppWorld slots per node. Use `CONTROL_PROFILE=/absolute/path/to/controls.json` to select a different experiment. Worker logs and native replay state default to `${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl` and can be moved with `CONTROLLED_APPWORLD_ROOT`.
 
-The default `SIMRL_REWARD_SOURCE=sim_state` uses the official evaluator on the simulator's persisted state. Clean episodes use the ordinary SimRL prompt. Selected episodes add private controls and the current API schema. The simulator receives no extra terminal checks or grader requirements in this mode. Set `SIMRL_REWARD_SOURCE=replay` to score native action replay with the additional terminal checks. The default experiment name includes the reward source and response budget to keep checkpoints separate. Set a distinct `EXPERIMENT_NAME` when changing profiles.
+The default `SIMRL_REWARD_SOURCE=sim_state` uses the official evaluator on the simulator's persisted state. Clean episodes use the ordinary SimRL prompt. With the default mix, the simulator also keeps that prompt on selected episodes except for APIs with task-specific private instructions. The simulator receives no extra terminal checks or grader requirements in this mode. Set `SIMRL_REWARD_SOURCE=replay` to score native action replay with the additional terminal checks. The default experiment name includes `mix5`, the reward source and response budget to keep checkpoints separate. Set a distinct `EXPERIMENT_NAME` when changing profiles.
 
 `LWM_MAX_INFLIGHT_PER_WORKER=8` limits concurrent simulated API calls per agent worker. The default four workers can send up to 32 calls at once while all 64 episode slots can generate policy tokens or perform local work. A call waiting for a permit starts its RPC timeout after admission. Native validation and API discovery bypass the limiter. Worker logs report reply times of 30 seconds or more and prompt size in characters. Compare time per training step and exhausted LWM attempts per step when tuning this limit on a new server.
 
 Training and validation both use `MAX_RESPONSE_LENGTH=32768`, including tool observations. The default 4096-token penalty buffer begins above 28672 tokens. The PyTorch fused LM head chunks vocabulary logits. The launcher sets `PPO_MAX_TOKEN_LEN_PER_GPU` to the sum of the prompt and response limits unless explicitly overridden. For a lower memory budget on 80 GB GPUs, set `MAX_RESPONSE_LENGTH=16384`. With the default 4096-token prompt limit, this caps the actor micro-batch at 20,480 packed tokens per GPU.
 
-Each scored training episode writes a `controlled_rollout` JSON record to the worker log before DAPO filtering. Compare `intervened` (selected by the schedule) with `control_applied` (a delivery rule fired), `success`, `goal_fraction` and `gate_rejected`. These records include groups later discarded by the trainer.
+Each scored training episode writes a `controlled_rollout` JSON record to the worker log before DAPO filtering. Compare `intervened` (selected by the schedule), `control_kind`, `control_applied` (the policy received a changed observation or start context), `control_tools`, `success`, `goal_fraction` and `gate_rejected`. A selected episode may never call an eligible API. These records include groups later discarded by the trainer.
 
 Controlled rollouts allow one retry for a transient LWM transport error or HTTP 429, 502, 503 or 504. Both attempts use the same prompt and only the accepted completion reaches state commit or replay. The defaults are `LWM_TIMEOUT=180` seconds per socket attempt, `LWM_RETRIES=1` and `APPWORLD_TIMEOUT=420` seconds for the worker RPC. If you raise the LWM timeout or retry count, allow enough time for all attempts and backoff in `APPWORLD_TIMEOUT`. Retry logs appear in the AppWorld worker logs. If the service stays unavailable, TransferQueue marks the rollout group failed.
 
 ## Control profile
 
 `controls.json` defines defaults for all training episodes. An entry in `tasks` keyed by AppWorld task ID replaces individual default fields for that task. Settings are fixed across the rollouts in a DAPO group.
+
+The first 20 steps are clean. Selection probability reaches 10% at step 30 and 20% at step 40. A second hash of task ID and step chooses one intervention for the whole group. The percentages below are conditional on selection. Actual exposure depends on the policy's actions. An ineligible intervention never triggers a replacement.
+
+| `intervention.mix` | Weight | Policy-visible change |
+| --- | ---: | --- |
+| `initial_state` | 35% | Start with an `active_session` for one app identified from the task text. The AppWorld account must exist. The default simulator initializes its session map without modifying scored database rows. Replay uses the local AppWorld login API. |
+| `shortcut` | 30% | Rotate API discovery and account lists. On tasks comparing or aggregating playlist members, use a consistent member order across views and retries. Keep playlist pages, playback queues and sorted results intact. |
+| `verification` | 20% | On one successful non-supervisor search or detail read, omit one field and provide the detail API for retrieving it. If no detail mapping applies, withhold the read result once. Retrying returns the ordinary result. |
+| `recovery` | 10% | Reject the first eligible non-supervisor search or detail read before execution. A retry reaches the simulator. Discovery, rejected argument names, missing required arguments and writes never consume this rule. |
+| `replan` | 5% | Disable one optional query, sort or filter on a supported collection for this episode. The agent can browse pages without it. When recursive directory listing is disabled, use `recursive=false` and visit each subdirectory. |
+
+Weights are nonnegative integer percentages totaling 100. To isolate one intervention, use a single entry such as `"mix": {"verification": 100}`. For a clean comparison set `max_rate` to 0. Keep the same reward source, training budget and evaluation settings. The controller does not grant a reward for handling an intervention. DAPO retains the baseline partial credit (0.25 × official goal fraction) and overlength penalty.
+
+The three task overrides provide private instructions for Spotify album and playlist queries (`c901732_1`, `c901732_2`) and phone cleanup (`771d8fc_3`). They do not add a second fault. Native pass@1 evaluation bypasses all training controls.
+
+### Explicit rules and replay
+
+Omit `mix` from the intervention schedule to use explicit turn, first-call, formatting or service-denial rules. Combining those rules with the mix raises a configuration error. The following fields also support older profiles.
 
 | Field | Behavior |
 | --- | --- |
@@ -42,22 +60,13 @@ For example, this per-task override keeps the other defaults and requires the co
 
 ```json
 {
+  "intervention": {"start_step": 20, "full_step": 40, "max_rate": 0.2},
   "turns": [{"turn": 2, "tool": "list_apis", "withhold": true}],
   "final_state": [{"app": "supervisor", "table": "tasks", "key": "1", "fields": {"status": "success"}}]
 }
 ```
 
-The first 20 steps are clean. Selection probability reaches 10% at step 30 and 20% at step 40. On tasks without an override, selected episodes receive a single temporary error on the third tool call. The three overrides below replace that rule with task-specific controls. Replay mode also requires the last API to be `supervisor__complete_task` and the supervisor task status to be `success`. The DAPO reward retains the baseline's partial-credit term (0.25 × official goal fraction) and overlength penalty.
-
-### Controls for low-success training tasks
-
-| Task | Behavior on an intervened episode | Official objective |
-| --- | --- | --- |
-| Spotify album `c901732_1` | The first `search_albums` result is withheld after execution. A retry gets the regular result. Exact album-title lookups and addressed song details supply private catalog facts to the LWM. An unfiltered song search keeps its requested scope. | Play the least-played member of the named album. |
-| Spotify playlist `c901732_2` | `member_order` deterministically permutes the member IDs or song objects within each returned playlist. Search, library and detail views use the same order for a task and training step. The playlist page, member set, song metadata and playback actions keep their original meaning. | Play the most-played member of the named playlist. |
-| Phone cleanup `771d8fc_3` | The first `search_voice_messages` returns a temporary error before execution. A retry reaches the LWM. Each message API reads or deletes only its own type, with the native filter, page and ID. | Remove the target texts and voice messages from the specified number while preserving unrelated records. |
-
-Each task starts from its original fixture. Discovery and unrelated tool calls leave these one-shot controls available. During native validation the worker bypasses the controller. To isolate the effect of a fault or member order, copy the profile and remove just the corresponding `first` or `response_format` field from each applicable tool, keeping its private instructions and training budget fixed.
+The default replay checks require the last dispatched API to be `supervisor__complete_task` and the supervisor task status to be `success`.
 
 ## Verification
 
