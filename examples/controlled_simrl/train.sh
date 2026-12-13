@@ -7,8 +7,10 @@ verl_root=$(cd "$here/../.." && pwd)
 code=$(dirname "$verl_root")
 
 export PYBIN=${PYBIN:-python}
-export POOL_SIZE=${POOL_SIZE:-8}
+export POOL_SIZE=${POOL_SIZE:-16}
+export MAX_PROMPT_LENGTH=${MAX_PROMPT_LENGTH:-4096}
 export MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-32768}
+export PPO_MAX_TOKEN_LEN_PER_GPU=${PPO_MAX_TOKEN_LEN_PER_GPU:-$((MAX_PROMPT_LENGTH + MAX_RESPONSE_LENGTH))}
 
 runtime="$code/appworld-42b5bcf"
 if [[ -z "${APPWORLD_RUNTIME:-}" && -x "$runtime/.venv/bin/python" \
@@ -26,7 +28,7 @@ export CONTROLLED_APPWORLD_ROOT=${CONTROLLED_APPWORLD_ROOT:-${XDG_STATE_HOME:-$H
 export CONTROL_PROFILE
 CONTROL_PROFILE=$(realpath -e "${CONTROL_PROFILE:-$here/controls.json}")
 # Chunk vocabulary logits during actor updates and log-probability computation.
-exec bash "$verl_root/run_dapo_appworld_simrl.sh" '++ray_kwargs.ray_init.address=local' \
+exec bash "$verl_root/run_dapo_appworld_simrl.sh" \
     actor_rollout_ref.model.use_fused_kernels=True \
     actor_rollout_ref.model.fused_kernel_options.impl_backend=torch \
     "$@"

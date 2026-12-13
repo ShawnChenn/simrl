@@ -14,6 +14,7 @@ import asyncio
 import logging
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,7 @@ class AppWorldAgentLoop(AgentLoopBase):
         appworld_root: str,
         simulation: dict | None = None,
         pool_size: int = 2,
+        lwm_max_inflight: int | None = None,
         appworld_timeout: float = 300.0,
         shaping: float = 0.25,
         observation_chars: int = 4000,
@@ -89,7 +91,9 @@ class AppWorldAgentLoop(AgentLoopBase):
         self.prompt_length = self.rollout_config.prompt_length
         self.response_length = self.rollout_config.response_length
         self.max_turns = int(max_turns or self.rollout_config.multi_turn.max_assistant_turns or 24)
-        self.pool = get_pool(appworld_python, appworld_data, appworld_root, pool_size, appworld_timeout)
+        self.pool = get_pool(
+            appworld_python, appworld_data, appworld_root, pool_size, appworld_timeout, lwm_max_inflight
+        )
 
     async def _request(self, worker, method: str, **payload):
         """AppWorld speaks blocking JSON-RPC; keep it off the shared event loop."""
@@ -207,8 +211,10 @@ class AppWorldAgentLoop(AgentLoopBase):
                         end = "finish"
                         break
                     stage = f"calling AppWorld tool {action['tool']}"
+                    gate = self.pool.lwm_slots if simulate and "__" in action["tool"] else nullcontext()
                     with simple_timer("tool_calls", metrics):
-                        observation = await self._request(worker, "call", **action)
+                        async with gate:
+                            observation = await self._request(worker, "call", **action)
 
                 encoded = json_text(observation)
                 if len(encoded) > self.observation_chars:
@@ -239,6 +245,9 @@ class AppWorldAgentLoop(AgentLoopBase):
             with simple_timer("compute_score", metrics):
                 state = await self._request(worker, "score")
             await self._request(worker, "close")
+        except asyncio.CancelledError:
+            failed = True
+            raise
         except Exception as exc:
             failed, end = True, "env_error"
             if not any(response_mask) or (simulate and isinstance(exc, WorkerError)):
@@ -248,7 +257,7 @@ class AppWorldAgentLoop(AgentLoopBase):
         finally:
             if worker is not None:
                 if failed:
-                    self.pool.discard(worker)
+                    await self.pool.discard(worker)
                 else:
                     self.pool.release(worker)
 

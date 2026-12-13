@@ -43,6 +43,8 @@ AGENT_CONFIG=${AGENT_CONFIG:-$TRAIN/realenv_verl/agent_loop_config.yaml}
 
 NNODES=${NNODES:-1}
 NDEVICES_PER_NODE=${NDEVICES_PER_NODE:-8}
+# Select an existing cluster explicitly with APPWORLD_RAY_ADDRESS=auto or its address.
+APPWORLD_RAY_ADDRESS=${APPWORLD_RAY_ADDRESS:-local}
 
 MAX_PROMPT_LENGTH=${MAX_PROMPT_LENGTH:-4096}
 MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-32768}
@@ -131,7 +133,7 @@ RAY_MIN_CPUS=$((RAY_PG_CPUS + RAY_EXTRA_CPUS + RAY_HEADROOM_CPUS))
 # 64 is the value this stack has actually launched with; keep it as the default rather than
 # the bare theoretical minimum, so there is slack for extra actors on longer runs.
 RAY_NUM_CPUS=${RAY_NUM_CPUS:-64}
-if [ "$RAY_NUM_CPUS" -lt "$RAY_MIN_CPUS" ]; then
+if [[ "$APPWORLD_RAY_ADDRESS" == local && "$RAY_NUM_CPUS" -lt "$RAY_MIN_CPUS" ]]; then
     echo "ERROR: RAY_NUM_CPUS=$RAY_NUM_CPUS is too small for ${NDEVICES_PER_NODE} GPUs." >&2
     echo "       Placement group alone reserves ${RAY_PG_CPUS} CPUs; the remaining actors need" >&2
     echo "       ~${RAY_EXTRA_CPUS} more. Minimum safe value is ${RAY_MIN_CPUS}." >&2
@@ -303,9 +305,12 @@ TRAINER=(
 # worker per CPU and 384 imports off the network filesystem all miss the registration
 # timeout), but never below RAY_MIN_CPUS computed above -- see the guard there.
 RAY=(
+    "++ray_kwargs.ray_init.address=${APPWORLD_RAY_ADDRESS}"
     ray_kwargs.ray_init.runtime_env.py_executable=null
-    ray_kwargs.ray_init.num_cpus=${RAY_NUM_CPUS}
 )
+if [[ "$APPWORLD_RAY_ADDRESS" == local ]]; then
+    RAY+=("ray_kwargs.ray_init.num_cpus=${RAY_NUM_CPUS}")
+fi
 
 "${PYBIN}" -m verl.trainer.main_ppo \
     "${DATA[@]}" \
