@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Private simulator prompts, observation controls, and native replay checks for AppWorld."""
 
 import hashlib
@@ -8,7 +22,6 @@ from pathlib import Path
 from realenv_rl.appworld_sim import SimulatedEpisode
 from realenv_rl.appworld_state import TABLES, actor_id, canonical, fields, snapshot
 from realenv_rl.appworld_tools import local_observation
-
 
 PLAYLIST_READS = {"spotify__search_playlists", "spotify__show_playlist_library", "spotify__show_playlist"}
 
@@ -50,13 +63,24 @@ def task_controls(profile, task_id, tools):
     if not isinstance(overrides, dict):
         raise ValueError(f"Expected a control object for {task_id}")
     controls = {"tool_controls": {}, "state_description": "", **profile["default"], **overrides}
-    if set(controls) != {"turns", "final_tool", "final_state", "denied_tools", "unavailable_apps",
-                         "intervention", "tool_controls", "state_description"}:
+    if set(controls) != {
+        "turns",
+        "final_tool",
+        "final_state",
+        "denied_tools",
+        "unavailable_apps",
+        "intervention",
+        "tool_controls",
+        "state_description",
+    }:
         raise ValueError(f"Unexpected or missing control fields for {task_id}")
     schedule = controls["intervention"]
-    if (not isinstance(schedule, dict) or schedule.keys() - {"start_step", "full_step", "max_rate"}
-            or any(type(schedule.get(key)) is not int for key in ("start_step", "full_step"))
-            or not 0 <= schedule["start_step"] < schedule["full_step"]):
+    if (
+        not isinstance(schedule, dict)
+        or schedule.keys() - {"start_step", "full_step", "max_rate"}
+        or any(type(schedule.get(key)) is not int for key in ("start_step", "full_step"))
+        or not 0 <= schedule["start_step"] < schedule["full_step"]
+    ):
         raise ValueError(f"intervention needs integer start_step < full_step for {task_id}")
     max_rate = schedule.get("max_rate", 1.0)
     if type(max_rate) not in (int, float) or not 0 <= max_rate <= 1:
@@ -93,18 +117,25 @@ def task_controls(profile, task_id, tools):
     if not isinstance(controls["state_description"], str) or not isinstance(controls["tool_controls"], dict):
         raise ValueError("Expected a state_description string and a tool_controls object")
     for tool, rule in controls["tool_controls"].items():
-        if (tool not in tools or not isinstance(rule, dict) or not rule
-                or rule.keys() - {"instruction", "first", "response_format"}):
+        if (
+            tool not in tools
+            or not isinstance(rule, dict)
+            or not rule
+            or rule.keys() - {"instruction", "first", "response_format"}
+        ):
             raise ValueError(f"Invalid tool control for {tool}")
         if "instruction" in rule and (not isinstance(rule["instruction"], str) or not rule["instruction"].strip()):
             raise ValueError(f"Expected a private instruction for {tool}")
         if "response_format" in rule and (tool not in PLAYLIST_READS or rule["response_format"] != "member_order"):
             raise ValueError(f"Unsupported response_format for {tool}")
         first = rule.get("first", {})
-        if "first" in rule and not (isinstance(first, dict) and (
-            (set(first) == {"withhold"} and first["withhold"] is True)
-            or (set(first) == {"error"} and isinstance(first["error"], str) and first["error"].strip())
-        )):
+        if "first" in rule and not (
+            isinstance(first, dict)
+            and (
+                (set(first) == {"withhold"} and first["withhold"] is True)
+                or (set(first) == {"error"} and isinstance(first["error"], str) and first["error"].strip())
+            )
+        ):
             raise ValueError(f"Expected a first-call error or withhold for {tool}")
 
     if not isinstance(controls["final_state"], list):
@@ -150,7 +181,9 @@ class ControlledEpisode(SimulatedEpisode):
         self.control_history = []
         self.server = {
             "environment": "AppWorld",
-            "apps": {app: desc for app, desc in world.task.app_descriptions.items() if app not in {"admin", "api_docs"}},
+            "apps": {
+                app: desc for app, desc in world.task.app_descriptions.items() if app not in {"admin", "api_docs"}
+            },
             "task_time": world.task.datetime.isoformat(),
         }
         if self.reward_source == "replay":
@@ -162,13 +195,19 @@ class ControlledEpisode(SimulatedEpisode):
         # These catalog facts are public, and scoped to the actual policy query.
         if tool == "spotify__show_song" and type(arguments.get("song_id")) is int:
             db = self.world.models["spotify"].SQLModel.db.connection
-            row = db.execute("SELECT id, album_id, play_count FROM songs WHERE id = ?",
-                             (arguments["song_id"],)).fetchone()
-            return {"requested_song": dict(zip(("song_id", "album_id", "play_count"), row)) if row else None}
+            row = db.execute(
+                "SELECT id, album_id, play_count FROM songs WHERE id = ?", (arguments["song_id"],)
+            ).fetchone()
+            return {
+                "requested_song": dict(zip(("song_id", "album_id", "play_count"), row, strict=False)) if row else None
+            }
         if tool == "spotify__search_albums" and isinstance(arguments.get("query"), str) and arguments["query"]:
             db = self.world.models["spotify"].SQLModel.db.connection
-            rows = db.execute("SELECT a.id, s.id FROM albums a LEFT JOIN songs s ON s.album_id = a.id "
-                              "WHERE a.title = ? COLLATE NOCASE ORDER BY a.id, s.id", (arguments["query"],))
+            rows = db.execute(
+                "SELECT a.id, s.id FROM albums a LEFT JOIN songs s ON s.album_id = a.id "
+                "WHERE a.title = ? COLLATE NOCASE ORDER BY a.id, s.id",
+                (arguments["query"],),
+            )
             albums = {}
             for album_id, song_id in rows:
                 members = albums.setdefault(str(album_id), [])

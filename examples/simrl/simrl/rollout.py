@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Collect multi-turn policy trajectories and score the resulting task state."""
 
 import re
@@ -48,11 +62,11 @@ def parse_reply(text):
             if key in args:
                 raise ValueError("Duplicate tool argument")
             args[key] = _parameter_text(value)
-            arguments = arguments[parameter.end():].strip()
+            arguments = arguments[parameter.end() :].strip()
         if name not in PARAMETERS or set(args) != PARAMETERS[name]:
             raise ValueError("Unknown tool or incorrect arguments")
         calls.append({"name": name, "arguments": args})
-        remaining = remaining[match.end():].strip()
+        remaining = remaining[match.end() :].strip()
     return reasoning, explanation, calls
 
 
@@ -78,7 +92,11 @@ def collect(task, policy, world, max_turns, reward_source="lwm"):
     if reward_source not in ("lwm", "deterministic"):
         raise ValueError("reward_source must be 'lwm' or 'deterministic'")
     messages = [
-        {"role": "system", "content": "Complete the user's request using the available filesystem tools. The only directory is /workspace. Finish after the requested changes are complete."},
+        {
+            "role": "system",
+            "content": "Complete the user's request using the available filesystem tools. The only directory is "
+            "/workspace. Finish after the requested changes are complete.",
+        },
         {"role": "user", "content": task.instruction},
     ]
     actual = dict(task.initial)
@@ -108,12 +126,14 @@ def collect(task, policy, world, max_turns, reward_source="lwm"):
             episode.end = "too_many_tool_calls"
             break
 
-        messages.append({
-            "role": "assistant",
-            "content": content,
-            "reasoning_content": reasoning,
-            "tool_calls": [{"type": "function", "function": call} for call in calls],
-        })
+        messages.append(
+            {
+                "role": "assistant",
+                "content": content,
+                "reasoning_content": reasoning,
+                "tool_calls": [{"type": "function", "function": call} for call in calls],
+            }
+        )
         for call in calls:
             simulated_observation, changes = world.observe(task, history, call)
             before = dict(actual)

@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Opt-in AppWorld prompt refinements using the action and its pre-call inputs."""
 
 
@@ -32,8 +46,11 @@ def refine_account_prompt(payload):
         )
     elif api == "venmo__like_transaction":
         target = initial.get("external_transaction")
-        if (rows.get("transactions", {}).get("present") is not False or target is None
-                or target["transaction_id"] != args.get("transaction_id")):
+        if (
+            rows.get("transactions", {}).get("present") is not False
+            or target is None
+            or target["transaction_id"] != args.get("transaction_id")
+        ):
             return
         writes = ["transaction_likes"]
         rules = (
@@ -51,7 +68,8 @@ def refine_account_prompt(payload):
             "Read the pending request and the actor's balance from current_lookups.rows. "
             "Approval requires actor_id to be the receiver, a different sender, both decision timestamps "
             "null, and venmo_balance >= request amount. On failure return the API error and changes={}.",
-            'On success emit exactly three tables. Begin changes with "users" and debit venmo_balance by the request amount. '
+            'On success emit exactly three tables. Begin changes with "users" and debit venmo_balance '
+            "by the request amount. "
             'Next insert into "transactions" at next_row_ids.transactions from the actor to the request sender, '
             'copying amount, description and private with like_count=0. Finally update "payment_requests". Copy '
             "the addressed row and set approved_at=task_time_sqlite. Close changes immediately after this row.",

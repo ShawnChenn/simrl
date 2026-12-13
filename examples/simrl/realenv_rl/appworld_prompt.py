@@ -1,16 +1,29 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """AppWorld API semantics and initial state for the grounded evaluation prompt."""
 
 import json
 from datetime import datetime
-from sys import float_info
 from pathlib import Path
 from shutil import copyfile
+from sys import float_info
 from tempfile import TemporaryDirectory
 
 from .appworld_messages import endpoint_templates, shared_errors
 from .appworld_state import TABLES, canonical, row_patch, snapshot
 from .prepare_one_step import initial_db
-
 
 GUIDANCE = """
 AppWorld is a persistent sandbox of apps and accounts. This prediction concerns one
@@ -29,18 +42,25 @@ use the corresponding resource identifiers. Preserve list order and JSON types.
 
 APP_RULES = {
     "file_system": {
-        "summary": "Each files key is a path occupied by one file. Its row stores content. Each directories key is an existing directory and ends in /.",
+        "summary": "Each files key is a path occupied by one file. Its row stores content. Each directories "
+        "key is an existing directory and ends in /.",
         "rules": [
-            "Use home_directory_path to resolve ~ and express paths under that home as ~/ in state keys. Directory keys end with /.",
-            "create_file creates missing parent directories. Its content defaults to an empty string and overwrite defaults to false.",
-            "A rename within one directory is also a move. On success the old files key is deleted (its patch value is null), and the destination holds the source content. Existing directories stay in place.",
+            "Use home_directory_path to resolve ~ and express paths under that home as ~/ in state "
+            "keys. Directory keys end with /.",
+            "create_file creates missing parent directories. Its content defaults to an empty string "
+            "and overwrite defaults to false.",
+            "A rename within one directory is also a move. On success the old files key is deleted (its "
+            "patch value is null), and the destination holds the source content. Existing directories "
+            "stay in place.",
         ],
     },
     "phone": {
         "summary": "The actor's alarms, contacts, and per-account text and voice message records.",
         "rules": [
-            "Sending a text inserts the sender's user_text_messages row first. Use the current next_row_ids value for that key.",
-            "For that row, sender_id is actor_id, receiver_id comes from the phone-number lookup, and message is the supplied text.",
+            "Sending a text inserts the sender's user_text_messages row first. Use the current "
+            "next_row_ids value for that key.",
+            "For that row, sender_id is actor_id, receiver_id comes from the phone-number lookup, and "
+            "message is the supplied text.",
             "Deleting a message removes the actor's row keyed by the supplied message ID.",
         ],
     },
@@ -54,9 +74,13 @@ APP_RULES = {
     "spotify": {
         "summary": "The actor's playlists, likes, downloads, library, artist follows, reviews, and player.",
         "rules": [
-            "Likes, downloads, library entries, and artist follows are separate relationships. Change only the relationship targeted by the call.",
-            "Playlist membership uses playlist_id/song_id as its key. Adding a song requires an owned playlist and an absent membership.",
-            "add_to_queue appends to queue_song_ids in order and sets an unset cursor_position to 0. play_music inserts a single selected song at the front or replaces the queue with the selected album or playlist.",
+            "Likes, downloads, library entries, and artist follows are separate relationships. Change "
+            "only the relationship targeted by the call.",
+            "Playlist membership uses playlist_id/song_id as its key. Adding a song requires an owned "
+            "playlist and an absent membership.",
+            "add_to_queue appends to queue_song_ids in order and sets an unset cursor_position to 0. "
+            "play_music inserts a single selected song at the front or replaces the queue with the "
+            "selected album or playlist.",
         ],
     },
     "supervisor": {
@@ -65,10 +89,10 @@ APP_RULES = {
     },
     "venmo": {
         "summary": "One Venmo account. users contains the actor's balance, notifications the actor's inbox, "
-                   "and transaction_likes the actor's own likes. transactions and payment_requests contain "
-                   "rows where the actor is sender or receiver. Public transactions between other people can "
-                   "appear in the social feed without a transactions row in this state. Amounts and balances "
-                   "are JSON floats (e.g. 5.0). User IDs and like_count are integers.",
+        "and transaction_likes the actor's own likes. transactions and payment_requests contain "
+        "rows where the actor is sender or receiver. Public transactions between other people can "
+        "appear in the social feed without a transactions row in this state. Amounts and balances "
+        "are JSON floats (e.g. 5.0). User IDs and like_count are integers.",
         "rules": [
             "A notification addressed to another user belongs to that user's inbox. Only notifications delivered "
             "to actor_id enter the projected notifications table.",
@@ -167,7 +191,8 @@ API_RULES = {
         "All text and voice messages remain in their original tables, including messages outside the page.",
     ),
     "simple_note__update_note": (
-        "Require a current note owned by the actor. Preserve unspecified fields and apply each supplied non-null update.",
+        "Require a current note owned by the actor. Preserve unspecified fields and apply each "
+        "supplied non-null update.",
     ),
     "spotify__show_song_library": (
         "This read leaves the projected state unchanged. The largest possible result count before "
@@ -195,25 +220,31 @@ API_RULES = {
         "and preserve the remaining player fields.",
     ),
     "spotify__download_song": (
-        "Require an existing song that is not already in the actor's user_downloaded_songs, then insert that membership.",
+        "Require an existing song that is not already in the actor's user_downloaded_songs, then "
+        "insert that membership.",
     ),
     "spotify__follow_artist": (
-        "Require an existing artist that is not already in the actor's user_artist_followings, then insert that membership.",
+        "Require an existing artist that is not already in the actor's user_artist_followings, then "
+        "insert that membership.",
     ),
     "spotify__create_playlist": (
-        "Allocate the new playlist using next_row_ids.playlists, and use the same integer for the response playlist_id.",
+        "Allocate the new playlist using next_row_ids.playlists, and use the same integer for the "
+        "response playlist_id.",
     ),
     "spotify__add_song_to_playlist": (
-        "Require an actor-owned playlist and absent membership. The projected membership is keyed by playlist_id/song_id.",
+        "Require an actor-owned playlist and absent membership. The projected membership is keyed "
+        "by playlist_id/song_id.",
     ),
     "spotify__remove_song_from_playlist": (
         "Require an actor-owned playlist and a present membership. Delete only the playlist_id/song_id row.",
     ),
     "spotify__remove_song_from_library": (
-        "Require a present user_library_songs row for the song. Delete that membership and preserve likes and downloads.",
+        "Require a present user_library_songs row for the song. Delete that membership and preserve "
+        "likes and downloads.",
     ),
     "spotify__remove_album_from_library": (
-        "Require a present user_library_albums row for the album. Delete that membership and preserve song library rows.",
+        "Require a present user_library_albums row for the album. Delete that membership and "
+        "preserve song library rows.",
     ),
     "spotify__add_to_queue": (
         "Require exactly one of song_id, album_id, or playlist_id. Append the selected songs in source order. "
@@ -281,8 +312,16 @@ ADDRESSED_WRITE_TABLES = {
     "file_system__move_file": ["directories", "files"],
     "phone__send_text_message": ["user_text_messages"],
     "spotify__delete_account": [
-        "music_players", "playlists", "playlist_songs", "playlist_reviews", "song_reviews", "album_reviews",
-        "user_library_albums", "user_library_songs", "user_downloaded_songs", "user_artist_followings",
+        "music_players",
+        "playlists",
+        "playlist_songs",
+        "playlist_reviews",
+        "song_reviews",
+        "album_reviews",
+        "user_library_albums",
+        "user_library_songs",
+        "user_downloaded_songs",
+        "user_artist_followings",
     ],
     "spotify__like_song": ["song_likes"],
     "venmo__like_transaction": ["transactions", "transaction_likes"],
@@ -302,16 +341,33 @@ NEW_ID_TABLES = {
 # These native endpoints only query and serialize data. HTTP method alone does
 # not establish which side effects are visible in the actor's projection.
 READ_ONLY_APIS = {
-    "file_system__show_file", "phone__search_contacts", "phone__search_text_messages",
-    "simple_note__search_notes", "spotify__show_album", "spotify__show_playlist",
-    "spotify__show_playlist_library", "spotify__show_song", "spotify__show_song_library",
-    "spotify__show_song_reviews", "venmo__show_profile", "venmo__show_received_payment_requests",
-    "venmo__show_sent_payment_requests", "venmo__show_social_feed", "venmo__show_transactions",
+    "file_system__show_file",
+    "phone__search_contacts",
+    "phone__search_text_messages",
+    "simple_note__search_notes",
+    "spotify__show_album",
+    "spotify__show_playlist",
+    "spotify__show_playlist_library",
+    "spotify__show_song",
+    "spotify__show_song_library",
+    "spotify__show_song_reviews",
+    "venmo__show_profile",
+    "venmo__show_received_payment_requests",
+    "venmo__show_sent_payment_requests",
+    "venmo__show_social_feed",
+    "venmo__show_transactions",
 }
 
 SCHEMA_FIELDS = {
-    "type", "format", "required", "minLength", "maxLength",
-    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+    "type",
+    "format",
+    "required",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
 }
 
 
@@ -361,8 +417,11 @@ def tool_contracts(data, *, include_messages=False, source=None):
             if errors:
                 response_schemas["failure"] = errors[0] if len(errors) == 1 else {"anyOf": errors}
             contract = {
-                "name": name, "method": method, "path": path,
-                "description": doc["description"], "parameters": doc["parameters"],
+                "name": name,
+                "method": method,
+                "path": path,
+                "description": doc["description"],
+                "parameters": doc["parameters"],
                 "response_schemas": response_schemas,
             }
             if name in API_RULES:
@@ -381,10 +440,15 @@ def tool_contracts(data, *, include_messages=False, source=None):
 
 
 ROW_ARGUMENTS = {
-    "alarms": ("alarm_id",), "contacts": ("contact_id",), "notes": ("note_id",),
-    "playlists": ("playlist_id",), "transactions": ("transaction_id",),
-    "payment_requests": ("payment_request_id",), "transaction_comments": ("transaction_comment_id",),
-    "user_text_messages": ("text_message_id",), "user_voice_messages": ("voice_message_id",),
+    "alarms": ("alarm_id",),
+    "contacts": ("contact_id",),
+    "notes": ("note_id",),
+    "playlists": ("playlist_id",),
+    "transactions": ("transaction_id",),
+    "payment_requests": ("payment_request_id",),
+    "transaction_comments": ("transaction_comment_id",),
+    "user_text_messages": ("text_message_id",),
+    "user_voice_messages": ("voice_message_id",),
 }
 
 
@@ -399,7 +463,8 @@ def current_lookups(row):
         key = "/".join(str(args[column]) for column in keys)
         result["rows"][table] = {"key": key, "present": key in contents, "row": contents.get(key)}
     if app == "venmo" and row["action"]["name"] in (
-        "venmo__create_transaction", "venmo__approve_payment_request",
+        "venmo__create_transaction",
+        "venmo__approve_payment_request",
     ):
         key = str(row["actor_id"])
         users = row["state_before"]["users"]
@@ -437,7 +502,9 @@ def current_lookups(row):
             absolute = ("/" + value.strip().lstrip("/")).rstrip("/")
             key = absolute.replace(home, "~/") if home else absolute
             paths[argument] = {
-                "absolute_path": absolute, "files_key": key, "present": key in row["state_before"]["files"],
+                "absolute_path": absolute,
+                "files_key": key,
+                "present": key in row["state_before"]["files"],
             }
             if row["action"]["name"] == "file_system__move_file":
                 paths[argument]["row"] = row["state_before"]["files"].get(key)
@@ -446,7 +513,8 @@ def current_lookups(row):
                     directories = row["state_before"]["directories"]
                     parent_key = parent.replace(home, "~/") if home else parent
                     paths[argument]["parent_directory"] = {
-                        "key": parent_key, "present": parent_key in directories,
+                        "key": parent_key,
+                        "present": parent_key in directories,
                     }
                     ancestors = {}
                     while parent != "/" and parent_key not in directories:
@@ -525,13 +593,15 @@ def funding_card_at_start(venmo, admin, actor, card_id, task_time):
     """Resolve one actor-owned card using the native balance API's identity fields."""
     identity = venmo.execute(
         "SELECT owner_name, card_number, expiry_year, expiry_month, cvv_number FROM payment_cards "
-        "WHERE user_id = ? AND id = ?", (actor, str(card_id)),
+        "WHERE user_id = ? AND id = ?",
+        (actor, str(card_id)),
     ).fetchone()
     if identity is None:
         return None
     card = admin.execute(
         "SELECT balance, expiry_year, expiry_month FROM payment_cards WHERE owner_name = ? AND card_number = ? "
-        "AND expiry_year = ? AND expiry_month = ? AND cvv_number = ?", tuple(identity),
+        "AND expiry_year = ? AND expiry_month = ? AND cvv_number = ?",
+        tuple(identity),
     ).fetchone()
     if card is None:
         return None

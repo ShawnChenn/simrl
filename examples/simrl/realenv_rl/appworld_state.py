@@ -1,6 +1,21 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Projected AppWorld database state and exact row-patch semantics."""
 
 import json
+import re
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
@@ -26,13 +41,19 @@ TABLES = {
     },
     "phone": {
         "alarms": Table("id", "time label enabled snooze_minutes vibration repeat_days"),
-        "contacts": Table("id", "first_name last_name email phone_number birthday home_address work_address relationships"),
+        "contacts": Table(
+            "id", "first_name last_name email phone_number birthday home_address work_address relationships"
+        ),
         "user_text_messages": Table(
-            "id", "sender_id receiver_id message", "t.user_id = :actor",
+            "id",
+            "sender_id receiver_id message",
+            "t.user_id = :actor",
             "JOIN global_text_messages g ON t.global_text_message_id = g.id",
         ),
         "user_voice_messages": Table(
-            "id", "sender_id receiver_id message", "t.user_id = :actor",
+            "id",
+            "sender_id receiver_id message",
+            "t.user_id = :actor",
             "JOIN global_voice_messages g ON t.global_voice_message_id = g.id",
         ),
     },
@@ -43,7 +64,9 @@ TABLES = {
         "music_players": Table("user_id", "queue_song_ids is_playing is_looping cursor_position played_seconds volume"),
         "playlists": Table("id", "title is_public"),
         "playlist_songs": Table(
-            "playlist_id song_id", "", "playlist_id IN (SELECT id FROM playlists WHERE user_id = :actor)",
+            "playlist_id song_id",
+            "",
+            "playlist_id IN (SELECT id FROM playlists WHERE user_id = :actor)",
         ),
         "playlist_likes": Table("playlist_id", ""),
         "playlist_reviews": Table("id", "playlist_id rating title text"),
@@ -62,9 +85,13 @@ TABLES = {
     "venmo": {
         "users": Table("id", "venmo_balance", "id = :actor"),
         "friendships": Table("friend_id", ""),
-        "transactions": Table("id", "sender_id receiver_id amount description private like_count", OWNED_OR_PARTICIPATING),
+        "transactions": Table(
+            "id", "sender_id receiver_id amount description private like_count", OWNED_OR_PARTICIPATING
+        ),
         "payment_requests": Table(
-            "id", "sender_id receiver_id amount description private approved_at denied_at", OWNED_OR_PARTICIPATING,
+            "id",
+            "sender_id receiver_id amount description private approved_at denied_at",
+            OWNED_OR_PARTICIPATING,
         ),
         "transaction_comments": Table("id", "transaction_id comment like_count"),
         "transaction_comment_likes": Table("transaction_comment_id", ""),
@@ -75,8 +102,16 @@ TABLES = {
 JSON_FIELDS = {"answer", "tags", "repeat_days", "relationships", "queue_song_ids"}
 BOOL_FIELDS = {"pinned", "enabled", "vibration", "is_playing", "is_looping", "is_public", "private", "read"}
 CONTROL_ARGS = {"client", "raise_on_failure", "show", "track"}
-EXCLUDED_APIS = {"login", "logout", "signup", "verify_account", "send_verification_code",
-                 "send_password_reset_code", "reset_password", "change_password"}
+EXCLUDED_APIS = {
+    "login",
+    "logout",
+    "signup",
+    "verify_account",
+    "send_verification_code",
+    "send_password_reset_code",
+    "reset_password",
+    "change_password",
+}
 
 
 def canonical(value):
@@ -97,11 +132,11 @@ def snapshot(connection, app, actor):
         query = f"SELECT {select} FROM {name} t {table.join} WHERE {table.where}"
         rows = {}
         for result in connection.execute(query, {"actor": actor}):
-            key = "/".join(str(value) for value in result[:len(keys)])
+            key = "/".join(str(value) for value in result[: len(keys)])
             if key in rows:
                 raise ValueError(f"Duplicate projected row key in {app}.{name}: {key}")
             row = {}
-            for column, value in zip(columns, result[len(keys):], strict=True):
+            for column, value in zip(columns, result[len(keys) :], strict=True):
                 if value is not None:
                     if column in JSON_FIELDS:
                         value = json.loads(value)
@@ -115,10 +150,7 @@ def snapshot(connection, app, actor):
 
 def next_ids(connection, app):
     counters = dict(connection.execute("SELECT name, seq FROM sqlite_sequence"))
-    return {
-        name: counters.get(name, 0) + 1
-        for name, table in TABLES[app].items() if table.keys == "id"
-    }
+    return {name: counters.get(name, 0) + 1 for name, table in TABLES[app].items() if table.keys == "id"}
 
 
 def row_patch(before, after):
@@ -159,7 +191,8 @@ def actor_id(connection, app, supervisor):
     table = "supervisors" if app == "supervisor" else "users"
     identity = "phone_number" if app == "phone" else "email"
     record = connection.execute(
-        f"SELECT id FROM {table} WHERE {identity} = ?", (supervisor[identity],),
+        f"SELECT id FROM {table} WHERE {identity} = ?",
+        (supervisor[identity],),
     ).fetchone()
     return record[0] if record else None
 
@@ -171,7 +204,8 @@ def scope_keys(connection, app, actor):
         names = table.keys.split()
         select = ", ".join(f"t.{name_}" for name_ in names)
         rows = connection.execute(
-            f"SELECT {select} FROM {name} t {table.join} WHERE {table.where}", {"actor": actor},
+            f"SELECT {select} FROM {name} t {table.join} WHERE {table.where}",
+            {"actor": actor},
         )
         keys[name] = {"/".join(str(value) for value in row) for row in rows}
     return keys
@@ -202,10 +236,8 @@ def mirror_state(connection, app, actor, state, home_directory=None):
     a type-appropriate default, so an insert does not violate a NOT NULL constraint.
     ``record_hash`` is cleared so the evaluator treats every touched row as changed.
 
-    Returns the tables that could not be mirrored; callers score natively on any failure
-    rather than trusting a partially written state.
+    Return the names of the mirrored tables. Database errors propagate to the caller.
     """
-    schema = fields(app)
     existing = scope_keys(connection, app, actor)
     touched = []
     for name, table in TABLES[app].items():
@@ -215,11 +247,16 @@ def mirror_state(connection, app, actor, state, home_directory=None):
         missing = [column for column in columns if column not in live]
         if missing:
             raise ValueError(f"{app}.{name}: projection references unknown columns {missing}")
-        actor_columns = [column for column in live if re.search(
-            rf"\b{re.escape(column)}\s*=\s*:actor", table.where,
-        )]
+        actor_columns = [
+            column
+            for column in live
+            if re.search(
+                rf"\b{re.escape(column)}\s*=\s*:actor",
+                table.where,
+            )
+        ]
         template = connection.execute(f"SELECT * FROM {name} LIMIT 1").fetchone()
-        template = dict(zip([column[1] for column in live.values()], template)) if template else {}
+        template = dict(zip([column[1] for column in live.values()], template, strict=False)) if template else {}
         for key, row in state[name].items():
             parts = key.split("/") if len(keys) > 1 else [key]
             if len(parts) != len(keys):
@@ -235,13 +272,16 @@ def mirror_state(connection, app, actor, state, home_directory=None):
             predicate = " AND ".join(f"{column} = :k{i}" for i, column in enumerate(keys))
             params = {f"k{i}": part for i, part in enumerate(parts)}
             if key in existing[name]:
-                assignments = ", ".join(f"{column} = :v_{column}" for column in columns)
+                assignments = [f"{column} = :v_{column}" for column in columns]
+                assignments.append("record_hash = NULL")
                 params.update({f"v_{column}": value for column, value in values.items()})
                 connection.execute(
-                    f"UPDATE {name} SET {assignments}, record_hash = NULL WHERE {predicate}", params,
+                    f"UPDATE {name} AS t SET {', '.join(assignments)} WHERE ({table.where}) AND {predicate}",
+                    {**params, "actor": actor},
                 )
             else:
-                insert = dict(values)
+                insert = dict(zip(keys, parts, strict=True))
+                insert.update(values)
                 for column, info in live.items():
                     if not info[3] or info[5] or column in insert or info[4] is not None:
                         continue
@@ -258,20 +298,16 @@ def mirror_state(connection, app, actor, state, home_directory=None):
                 holds = ", ".join(f":v_{column}" for column in insert)
                 params.update({f"v_{column}": value for column, value in insert.items()})
                 connection.execute(f"INSERT INTO {name} ({names}) VALUES ({holds})", params)
-        gone = existing[name] - state[name].keys()
-        if gone:
-            # A joined projection's key is the joined row's id, so the plain table is what
-            # has to be cleaned up; the ownership predicate keeps that scoped to the actor.
-            scoped = re.sub(r"\bt\.", "", table.where)
-            for key in gone:
-                parts = key.split("/") if len(keys) > 1 else [key]
-                predicate = " AND ".join(f"{column} = :k{i}" for i, column in enumerate(keys))
-                connection.execute(
-                    f"DELETE FROM {name} WHERE {predicate}", {f"k{i}": part for i, part in enumerate(parts)},
-                )
+        for key in existing[name] - state[name].keys():
+            parts = key.split("/") if len(keys) > 1 else [key]
+            predicate = " AND ".join(f"{column} = :k{i}" for i, column in enumerate(keys))
+            params = {f"k{i}": part for i, part in enumerate(parts)}
+            connection.execute(
+                f"DELETE FROM {name} AS t WHERE ({table.where}) AND {predicate}",
+                {**params, "actor": actor},
+            )
         touched.append(name)
     return touched
-
 
 
 def action_context(connection, app, actor, arguments):
@@ -290,14 +326,19 @@ def action_context(connection, app, actor, arguments):
         if record:
             context["home_directory_path"] = f"/home/{record[0].lower()}/"
     if app == "spotify":
-        for name, table in {"song_id": "songs", "album_id": "albums", "artist_id": "artists",
-                            "playlist_id": "playlists"}.items():
+        for name, table in {
+            "song_id": "songs",
+            "album_id": "albums",
+            "artist_id": "artists",
+            "playlist_id": "playlists",
+        }.items():
             if type(arguments.get(name)) is int:
                 record = connection.execute(f"SELECT id FROM {table} WHERE id = ?", (arguments[name],)).fetchone()
                 context[f"{name}_exists"] = record is not None
         if type(arguments.get("playlist_id")) is int:
-            rows = connection.execute("SELECT song_id FROM playlist_songs WHERE playlist_id = ? ORDER BY id",
-                                      (arguments["playlist_id"],))
+            rows = connection.execute(
+                "SELECT song_id FROM playlist_songs WHERE playlist_id = ? ORDER BY id", (arguments["playlist_id"],)
+            )
             context["playlist_song_ids"] = [row[0] for row in rows]
         if type(arguments.get("album_id")) is int:
             rows = connection.execute("SELECT id FROM songs WHERE album_id = ? ORDER BY id", (arguments["album_id"],))
@@ -305,8 +346,18 @@ def action_context(connection, app, actor, arguments):
     return context
 
 
-def capture_transitions(task_id, task_time, docs, supervisor, connection_for, run, max_state_chars,
-                        *, response_methods=None, response_status=None):
+def capture_transitions(
+    task_id,
+    task_time,
+    docs,
+    supervisor,
+    connection_for,
+    run,
+    max_state_chars,
+    *,
+    response_methods=None,
+    response_status=None,
+):
     rows, excluded, actors = [], Counter(), {}
     step = 0
 
@@ -316,8 +367,12 @@ def capture_transitions(task_id, task_time, docs, supervisor, connection_for, ru
         app, api = _app_name, _api_name
         name = f"{app}__{api}"
         connection = connection_for(app) if app in TABLES else None
-        if (connection is None or name not in docs or api in EXCLUDED_APIS
-                or (app == "supervisor" and api != "complete_task")):
+        if (
+            connection is None
+            or name not in docs
+            or api in EXCLUDED_APIS
+            or (app == "supervisor" and api != "complete_task")
+        ):
             excluded["outside_scope"] += 1
             return request(app, api, *args, **kwargs)
         if app not in actors:
@@ -328,7 +383,8 @@ def capture_transitions(task_id, task_time, docs, supervisor, connection_for, ru
             return request(app, api, *args, **kwargs)
         arguments = {
             key: "<session-token>" if key == "access_token" else value
-            for key, value in kwargs.items() if key not in CONTROL_ARGS
+            for key, value in kwargs.items()
+            if key not in CONTROL_ARGS
         }
         action = {"name": name, "arguments": arguments}
         before = snapshot(connection, app, actor)
@@ -345,8 +401,13 @@ def capture_transitions(task_id, task_time, docs, supervisor, connection_for, ru
             excluded["unknowable_uuid"] += 1
             return response
         row = {
-            "step": step, "app": app, "actor_id": actor, "action": action,
-            "next_ids": counters, "state_before": before, "gold_changes": row_patch(before, after),
+            "step": step,
+            "app": app,
+            "actor_id": actor,
+            "action": action,
+            "next_ids": counters,
+            "state_before": before,
+            "gold_changes": row_patch(before, after),
             "action_context": context,
         }
         if response_methods is not None:
@@ -354,15 +415,21 @@ def capture_transitions(task_id, task_time, docs, supervisor, connection_for, ru
             status = response_status()
             if skip_response is None and status is None:
                 skip_response = "missing_http_status"
-            if skip_response is None and not isinstance(response, (dict, list)):
+            if skip_response is None and not isinstance(response, dict | list):
                 skip_response = "unsupported_response_type"
-            if skip_response is None and has_unknowable_uuid({
-                "state_before": [before, context, extra], "state_after": response, "action": action,
-            }):
+            if skip_response is None and has_unknowable_uuid(
+                {
+                    "state_before": [before, context, extra],
+                    "state_after": response,
+                    "action": action,
+                }
+            ):
                 skip_response = "unknowable_response_uuid"
             row.update(
-                response_context=extra, response_skip_reason=skip_response,
-                native_status=status, call_type=call_category(method, status),
+                response_context=extra,
+                response_skip_reason=skip_response,
+                native_status=status,
+                call_type=call_category(method, status),
             )
             if skip_response is None:
                 row["gold_response"] = deepcopy(response)
@@ -371,20 +438,21 @@ def capture_transitions(task_id, task_time, docs, supervisor, connection_for, ru
 
     run(capture)
     return {
-        "task_id": task_id, "task_time": task_time, "total_calls": step,
-        "excluded": dict(excluded), "rows": rows,
+        "task_id": task_id,
+        "task_time": task_time,
+        "total_calls": step,
+        "excluded": dict(excluded),
+        "rows": rows,
         "tools": {row["action"]["name"]: docs[row["action"]["name"]] for row in rows},
     }
 
 
 def capture_task(appworld, task_id, seed, experiment, max_state_chars, with_responses=False):
     """Follow the official solution and capture logical state at each API boundary."""
-    with appworld(task_id=task_id, experiment_name=experiment, random_seed=seed,
-                  ground_truth_mode="full", raise_on_failure=False) as world:
-        docs = {
-            item["function"]["name"]: item["function"]
-            for item in world.task.api_docs.function_calling()
-        }
+    with appworld(
+        task_id=task_id, experiment_name=experiment, random_seed=seed, ground_truth_mode="full", raise_on_failure=False
+    ) as world:
+        docs = {item["function"]["name"]: item["function"] for item in world.task.api_docs.function_calling()}
         last_status = None
         methods = None
         if with_responses:
@@ -430,7 +498,13 @@ def capture_task(appworld, task_id, seed, experiment, max_state_chars, with_resp
                 raise ValueError(f"AppWorld reference solution failed its evaluator for {task_id}")
 
         return capture_transitions(
-            task_id, world.task.datetime.isoformat(), docs, world.task.supervisor,
-            connection_for, run, max_state_chars,
-            response_methods=methods, response_status=lambda: last_status,
+            task_id,
+            world.task.datetime.isoformat(),
+            docs,
+            world.task.supervisor,
+            connection_for,
+            run,
+            max_state_chars,
+            response_methods=methods,
+            response_status=lambda: last_status,
         )

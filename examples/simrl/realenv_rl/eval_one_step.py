@@ -1,4 +1,19 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Evaluate frozen AgentWorld on teacher-forced AppWorld API responses."""
+
 import argparse
 import hashlib
 import json
@@ -6,7 +21,7 @@ import os
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .lwm_env import AppWorldLWM, DEFAULT_MODEL, DEFAULT_PROMPT, ObservationError, SimulatorError
+from .lwm_env import DEFAULT_MODEL, DEFAULT_PROMPT, AppWorldLWM, ObservationError, SimulatorError
 
 LOGIN = "simple_note__login"
 PASSWORDS = "supervisor__show_account_passwords"
@@ -32,8 +47,11 @@ def compare(tool, expected, predicted):
 
 
 def counts(rows):
-    return {"correct": sum(row["correct"] for row in rows), "total": len(rows),
-            "accuracy": sum(row["correct"] for row in rows) / len(rows) if rows else None}
+    return {
+        "correct": sum(row["correct"] for row in rows),
+        "total": len(rows),
+        "accuracy": sum(row["correct"] for row in rows) / len(rows) if rows else None,
+    }
 
 
 def summarize(rows, planned):
@@ -42,10 +60,14 @@ def summarize(rows, planned):
     for row in rows:
         per_api[row["tool"]].append(row)
         per_source[row["source"]].append(row)
-    return {"planned": planned, "complete": len(rows) == planned, **counts(rows),
-            "invalid_outputs": sum(row["status"] == "invalid_output" for row in rows),
-            "per_api": {key: counts(group) for key, group in sorted(per_api.items())},
-            "per_source": {key: counts(group) for key, group in sorted(per_source.items())}}
+    return {
+        "planned": planned,
+        "complete": len(rows) == planned,
+        **counts(rows),
+        "invalid_outputs": sum(row["status"] == "invalid_output" for row in rows),
+        "per_api": {key: counts(group) for key, group in sorted(per_api.items())},
+        "per_source": {key: counts(group) for key, group in sorted(per_source.items())},
+    }
 
 
 def evaluate(sim, episodes):
@@ -54,8 +76,13 @@ def evaluate(sim, episodes):
         for turn, call in enumerate(episode["calls"], start=1):
             tool, expected = call["tool"], call["response"]
             current = sim.action_message(tool, call["arguments"])
-            row = {"task": episode["task"], "source": episode["source"], "turn": turn,
-                   "tool": tool, "expected": expected}
+            row = {
+                "task": episode["task"],
+                "source": episode["source"],
+                "turn": turn,
+                "tool": tool,
+                "expected": expected,
+            }
             try:
                 prediction = sim.predict(current)
             except ObservationError as exc:
@@ -83,15 +110,28 @@ def main():
     if data["version"] != 1 or not data["episodes"]:
         parser.error("Expected version 1 one-step pilot data")
     template = args.prompt.read_text()
-    tasks = {key: {"context": {}, "initial_state": state, "tools": data["tools"],
-                   "response_schemas": data["response_schemas"]} for key, state in data["tasks"].items()}
-    sim = AppWorldLWM(tasks, 0, args.url, args.model, template, args.timeout, args.max_tokens,
-                      os.environ.get("LWM_API_KEY", "EMPTY"))
+    tasks = {
+        key: {
+            "context": {},
+            "initial_state": state,
+            "tools": data["tools"],
+            "response_schemas": data["response_schemas"],
+        }
+        for key, state in data["tasks"].items()
+    }
+    sim = AppWorldLWM(
+        tasks, 0, args.url, args.model, template, args.timeout, args.max_tokens, os.environ.get("LWM_API_KEY", "EMPTY")
+    )
     args.output.mkdir(parents=True, exist_ok=False)
-    config = {"model": args.model, "url": args.url, "temperature": 0, "max_tokens": args.max_tokens,
-              "data_sha256": hashlib.sha256(raw).hexdigest(),
-              "prompt_sha256": hashlib.sha256(template.encode()).hexdigest(),
-              "protocol": "real history, single-step prediction"}
+    config = {
+        "model": args.model,
+        "url": args.url,
+        "temperature": 0,
+        "max_tokens": args.max_tokens,
+        "data_sha256": hashlib.sha256(raw).hexdigest(),
+        "prompt_sha256": hashlib.sha256(template.encode()).hexdigest(),
+        "protocol": "real history, single-step prediction",
+    }
     (args.output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     planned = sum(len(ep["calls"]) for ep in data["episodes"])
     rows = []

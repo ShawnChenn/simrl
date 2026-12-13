@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Exercise the call and score operations used by the verl AppWorld agent loop."""
 
 import copy
@@ -7,8 +21,8 @@ import unittest
 from datetime import datetime
 from io import BytesIO
 from types import SimpleNamespace
-from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 from .appworld_sim import SimulatedEpisode, simulator_config
 from .appworld_state import canonical
@@ -28,9 +42,10 @@ class SimRLTest(unittest.TestCase):
         """)
         supervisor = SimpleNamespace(AccountPassword=SimpleNamespace(all=lambda: []))
         note_models = SimpleNamespace(SQLModel=SimpleNamespace(db=SimpleNamespace(connection=db)))
-        self.world = SimpleNamespace(models={"simple_note": note_models, "supervisor": supervisor},
-                                     task=SimpleNamespace(supervisor={"email": "a@example.test"},
-                                                          datetime=datetime(2026, 1, 1)))
+        self.world = SimpleNamespace(
+            models={"simple_note": note_models, "supervisor": supervisor},
+            task=SimpleNamespace(supervisor={"email": "a@example.test"}, datetime=datetime(2026, 1, 1)),
+        )
         self.tools = {
             "simple_note__" + name: {"parameters": {"properties": {"access_token": {}, "note_id": {}, "username": {}}}}
             for name in ("login", "create_note", "show_note")
@@ -40,14 +55,18 @@ class SimRLTest(unittest.TestCase):
         self.worker.tools = self.tools
         self.worker.world = self.world
         config = simulator_config(reward_source="replay")
-        with patch("realenv_rl.appworld_sim.contracts", return_value=self.tools), \
-             patch.dict("os.environ", APPWORLD_ROOT="/tmp"):
+        with (
+            patch("realenv_rl.appworld_sim.contracts", return_value=self.tools),
+            patch.dict("os.environ", APPWORLD_ROOT="/tmp"),
+        ):
             self.sim = self.worker.simulation = SimulatedEpisode(self.world, self.tools, config)
         self.endpoint = self.enterContext(patch("realenv_rl.appworld_sim.complete_chat"))
 
     def result(self, response, changes, finish="stop"):
-        self.endpoint.return_value = {"finish_reason": finish, "message": {
-            "content": json.dumps({"response": response, "changes": changes})}}
+        self.endpoint.return_value = {
+            "finish_reason": finish,
+            "message": {"content": json.dumps({"response": response, "changes": changes})},
+        }
 
     def test_rollout_state_and_authenticated_reward_replay(self):
         self.worker.call("list_apis", {"app": "simple_note"})
@@ -70,8 +89,9 @@ class SimRLTest(unittest.TestCase):
         self.assertEqual(call.kwargs["response_format"]["type"], "json_schema")
         self.assertEqual(call.args[4], 8192)
         self.world.save_state = Mock()
-        self.world.evaluate = Mock(return_value=SimpleNamespace(success=False, passes=[], failures=[],
-                                                                pass_count=0, num_tests=1))
+        self.world.evaluate = Mock(
+            return_value=SimpleNamespace(success=False, passes=[], failures=[], pass_count=0, num_tests=1)
+        )
         self.worker.native_call = Mock(side_effect=[{"access_token": "native-session"}, {}, {}])
         self.assertFalse(self.worker.score()["success"])
         calls = self.worker.native_call.call_args_list
@@ -84,10 +104,16 @@ class SimRLTest(unittest.TestCase):
 
     def test_projected_prompt_reorder_preserves_content(self):
         history = [
-            {"tool": "simple_note__login", "arguments": {"username": "a@example.test"},
-             "response": {"access_token": "sim-session"}},
-            {"tool": "simple_note__show_note", "arguments": {"note_id": 1},
-             "response": {"notes": [{"text": "笔记", "pinned": True}], "count": 1}},
+            {
+                "tool": "simple_note__login",
+                "arguments": {"username": "a@example.test"},
+                "response": {"access_token": "sim-session"},
+            },
+            {
+                "tool": "simple_note__show_note",
+                "arguments": {"note_id": 1},
+                "response": {"notes": [{"text": "笔记", "pinned": True}], "count": 1},
+            },
         ]
         payload = {
             "app": "simple_note",
@@ -97,15 +123,20 @@ class SimRLTest(unittest.TestCase):
         }
         original_messages = [
             {"role": "system", "content": "stable system\nwith exact bytes"},
-            {"role": "user", "content": json.dumps(
-                payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
-            )},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ),
+            },
         ]
         for with_history in (False, True):
             with self.subTest(with_history=with_history):
                 self.sim.history = copy.deepcopy(history) if with_history else []
-                with patch("realenv_rl.appworld_sim.make_messages",
-                           return_value=copy.deepcopy(original_messages)):
+                with patch("realenv_rl.appworld_sim.make_messages", return_value=copy.deepcopy(original_messages)):
                     messages, projection = self.sim.messages("simple_note__show_note", {"note_id": 1})
                 self.assertEqual(projection, "simple_note")
                 self.assertEqual(messages[0], original_messages[0])
@@ -122,8 +153,11 @@ class SimRLTest(unittest.TestCase):
 
     def test_unprojected_prompt_reorder_preserves_content(self):
         tool = "other__ping"
-        tool_definition = {"name": tool, "parameters": {"properties": {"text": {}, "count": {}}},
-                           "examples": [{"text": "例", "flags": [True, None]}]}
+        tool_definition = {
+            "name": tool,
+            "parameters": {"properties": {"text": {}, "count": {}}},
+            "examples": [{"text": "例", "flags": [True, None]}],
+        }
         self.sim.tools[tool] = tool_definition
         arguments = {"text": " café", "count": 1, "enabled": True}
         action = {"name": tool, "arguments": arguments}
@@ -142,9 +176,11 @@ class SimRLTest(unittest.TestCase):
                 self.sim.history = copy.deepcopy(history) if with_history else []
                 messages, projection = self.sim.messages(tool, arguments)
                 self.assertIsNone(projection)
-                self.assertEqual(messages[0]["content"],
-                                 "Simulate the AppWorld API response using the tool and prior turns. "
-                                 "Return JSON with response and an empty changes object.")
+                self.assertEqual(
+                    messages[0]["content"],
+                    "Simulate the AppWorld API response using the tool and prior turns. "
+                    "Return JSON with response and an empty changes object.",
+                )
                 actual = json.loads(messages[-1]["content"])
                 expected = json.loads(canonical(legacy_payload))
                 expected_order = ["task_time", "tool", "context", "action"]
@@ -172,8 +208,10 @@ class SimRLTest(unittest.TestCase):
     def test_service_outage_propagates(self):
         self.sim.config["retries"] = 1
         self.endpoint.side_effect = TransientSimulatorError("HTTP 503")
-        with patch("realenv_rl.appworld_sim.time.sleep") as sleep, \
-             self.assertRaisesRegex(TransientSimulatorError, "exhausted 2 LWM"):
+        with (
+            patch("realenv_rl.appworld_sim.time.sleep") as sleep,
+            self.assertRaisesRegex(TransientSimulatorError, "exhausted 2 LWM"),
+        ):
             self.worker.call("simple_note__create_note", {})
         sleep.assert_called_once()
         self.assertEqual(self.endpoint.call_count, 2)
@@ -205,13 +243,15 @@ class SimRLTest(unittest.TestCase):
 
     def test_http_client_classifies_transient_failures(self):
         url = "http://localhost:1/v1/chat/completions"
-        for cause in (TimeoutError("timed out"), URLError(TimeoutError("timed out")),
-                      HTTPError(url, 503, "unavailable", {}, BytesIO(b""))):
+        for cause in (
+            TimeoutError("timed out"),
+            URLError(TimeoutError("timed out")),
+            HTTPError(url, 503, "unavailable", {}, BytesIO(b"")),
+        ):
             with self.subTest(cause=cause), patch("realenv_rl.lwm_env.urlopen", side_effect=cause):
                 with self.assertRaises(TransientSimulatorError):
                     complete_chat(url, "model", [], 180, 32, "EMPTY")
-        with patch("realenv_rl.lwm_env.urlopen",
-                   side_effect=HTTPError(url, 400, "bad request", {}, BytesIO(b""))):
+        with patch("realenv_rl.lwm_env.urlopen", side_effect=HTTPError(url, 400, "bad request", {}, BytesIO(b""))):
             with self.assertRaises(SimulatorError) as failure:
                 complete_chat(url, "model", [], 180, 32, "EMPTY")
         self.assertNotIsInstance(failure.exception, TransientSimulatorError)

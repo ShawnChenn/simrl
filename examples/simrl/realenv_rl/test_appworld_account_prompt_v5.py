@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 import unittest
 from copy import deepcopy
 
@@ -13,7 +27,8 @@ class AccountPromptTest(unittest.TestCase):
                 card = {"payment_card_id": 7, "balance_at_task_start": balance, "expired_at_task_start": False}
                 payload = {
                     "action": {"name": "venmo__create_transaction", "arguments": {"amount": 50, "payment_card_id": 7}},
-                    "initial_state": {"funding_card": card}, "tool": contract,
+                    "initial_state": {"funding_card": card},
+                    "tool": contract,
                     "schema": {"users": {}, "transactions": {}},
                 }
                 refine_account_prompt(payload)
@@ -28,7 +43,8 @@ class AccountPromptTest(unittest.TestCase):
                 payload = {
                     "action": {"name": "venmo__create_transaction", "arguments": {"payment_card_id": card_id}},
                     "initial_state": {"funding_card": {"payment_card_id": 7}} if card_id != 7 else {},
-                    "tool": contract, "schema": {"users": {}, "transactions": {}},
+                    "tool": contract,
+                    "schema": {"users": {}, "transactions": {}},
                 }
                 before = deepcopy(payload)
                 refine_account_prompt(payload)
@@ -42,7 +58,8 @@ class AccountPromptTest(unittest.TestCase):
                 hist = {"external_transaction": {"transaction_id": target, "visibility_at_task_start": "private"}}
                 payload = {
                     "action": {"name": "venmo__like_transaction", "arguments": {"transaction_id": 8}},
-                    "tool": {"projected_writes": writes}, "schema": dict.fromkeys(writes, {}),
+                    "tool": {"projected_writes": writes},
+                    "schema": dict.fromkeys(writes, {}),
                     "current_lookups": {"rows": {"transactions": {"present": present}}},
                     "initial_state": hist if target is not None else {},
                 }

@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Qwen-AgentWorld MCP adapter for an isolated, in-memory filesystem."""
 
 import json
@@ -19,10 +33,7 @@ def tool(name, description, **parameters):
             "description": description,
             "parameters": {
                 "type": "object",
-                "properties": {
-                    key: {"type": "string", "description": value}
-                    for key, value in parameters.items()
-                },
+                "properties": {key: {"type": "string", "description": value} for key, value in parameters.items()},
                 "required": list(parameters),
                 "additionalProperties": False,
             },
@@ -34,13 +45,14 @@ TOOLS = [
     tool("list_directory", "List the files in /workspace.", path="Always /workspace."),
     tool("read_text_file", "Read the full contents of a text file.", path="Absolute file path."),
     tool("write_file", "Create or replace a text file.", path="Absolute file path.", content="Text to write."),
-    tool("move_file", "Move a file. Fails if the destination exists.",
-         source="Absolute source path.", destination="Absolute destination path."),
+    tool(
+        "move_file",
+        "Move a file. Fails if the destination exists.",
+        source="Absolute source path.",
+        destination="Absolute destination path.",
+    ),
 ]
-PARAMETERS = {
-    spec["function"]["name"]: set(spec["function"]["parameters"]["required"])
-    for spec in TOOLS
-}
+PARAMETERS = {spec["function"]["name"]: set(spec["function"]["parameters"]["required"]) for spec in TOOLS}
 
 
 @dataclass(frozen=True)
@@ -83,8 +95,13 @@ def file_path(path):
     if not isinstance(path, str):
         raise ValueError("Expected an absolute file path under /workspace")
     parsed = PurePosixPath(path)
-    if (parsed.parent != PurePosixPath("/workspace") or str(parsed) != path
-            or parsed.name == ".." or "\x00" in path or "\n" in path):
+    if (
+        parsed.parent != PurePosixPath("/workspace")
+        or str(parsed) != path
+        or parsed.name == ".."
+        or "\x00" in path
+        or "\n" in path
+    ):
         raise ValueError("Expected a direct child of /workspace")
     return path
 
@@ -187,17 +204,24 @@ def parse_mcp(result):
             inner = json.loads(result["text"])
         except json.JSONDecodeError:
             inner = None
-        result = inner if isinstance(inner, dict) and "content" in inner else {
-            "content": [result], "isError": False,
-        }
+        result = (
+            inner
+            if isinstance(inner, dict) and "content" in inner
+            else {
+                "content": [result],
+                "isError": False,
+            }
+        )
     if not isinstance(result, dict) or not isinstance(result.get("isError"), bool):
         raise WorldError("World model observation has no boolean isError")
     content = result.get("content")
-    if not isinstance(content, list) or not content or any(
-        not isinstance(block, dict)
-        or block.get("type") != "text"
-        or not isinstance(block.get("text"), str)
-        for block in content
+    if (
+        not isinstance(content, list)
+        or not content
+        or any(
+            not isinstance(block, dict) or block.get("type") != "text" or not isinstance(block.get("text"), str)
+            for block in content
+        )
     ):
         raise WorldError("World model observation has invalid MCP text content")
     return {
@@ -246,19 +270,23 @@ class AgentWorld:
         )
         messages = [{"role": "system", "content": system}]
         for index, (past_call, observation) in enumerate(history, 1):
-            messages.extend([
-                {"role": "user", "content": action_prompt(index, past_call)},
-                {"role": "assistant", "content": "**Environment Observation:**\n" + dump(observation)},
-            ])
+            messages.extend(
+                [
+                    {"role": "user", "content": action_prompt(index, past_call)},
+                    {"role": "assistant", "content": "**Environment Observation:**\n" + dump(observation)},
+                ]
+            )
         messages.append({"role": "user", "content": action_prompt(len(history) + 1, call)})
         request = Request(
             self.url,
-            data=dump({
-                "model": self.model,
-                "messages": messages,
-                "temperature": 0,
-                "max_tokens": self.max_tokens,
-            }).encode(),
+            data=dump(
+                {
+                    "model": self.model,
+                    "messages": messages,
+                    "temperature": 0,
+                    "max_tokens": self.max_tokens,
+                }
+            ).encode(),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
         )
         try:

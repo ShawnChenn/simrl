@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Screen transitions that introduce unknowable runtime randomness (uuid4 keys/values).
 
 For next-state prediction, a newly appearing UUID is *knowable* iff it already
@@ -9,26 +23,23 @@ Usage::
 
     from nondet_screen import has_unknowable_uuid, summarize_unknowable_uuid
 """
+
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Mapping, Optional
 
 # Same pattern as rollout_test.metrics._is_uuid_like
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I
-)
-_DESC_RANDOM_RE = re.compile(
-    r"(?i)\buuid4?\b|randomly\s+generat|auto[- ]?generat(?:ed)?\s+(?:id|uuid|key)"
-)
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+_DESC_RANDOM_RE = re.compile(r"(?i)\buuid4?\b|randomly\s+generat|auto[- ]?generat(?:ed)?\s+(?:id|uuid|key)")
 
 
 def is_uuid_like(s: Any) -> bool:
     return isinstance(s, str) and bool(_UUID_RE.match(s))
 
 
-def action_scalar_values(action: Optional[Mapping[str, Any]]) -> Set[str]:
-    values: Set[str] = set()
+def action_scalar_values(action: Optional[Mapping[str, Any]]) -> set[str]:
+    values: set[str] = set()
     if not isinstance(action, Mapping):
         return values
 
@@ -46,7 +57,7 @@ def action_scalar_values(action: Optional[Mapping[str, Any]]) -> Set[str]:
     return values
 
 
-def _collect_uuid_strings(node: Any, into: Set[str]) -> None:
+def _collect_uuid_strings(node: Any, into: set[str]) -> None:
     if isinstance(node, dict):
         for k, v in node.items():
             if is_uuid_like(str(k)):
@@ -63,13 +74,13 @@ def unknowable_uuid_hits(
     state_before: Any,
     state_after: Any,
     action: Optional[Mapping[str, Any]] = None,
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Return paths where a new UUID key/value is not knowable from action or S_t."""
     knowable = action_scalar_values(action)
-    before_uuids: Set[str] = set()
+    before_uuids: set[str] = set()
     _collect_uuid_strings(state_before, before_uuids)
     knowable |= before_uuids
-    hits: List[Dict[str, str]] = []
+    hits: list[dict[str, str]] = []
 
     def walk(before: Any, after: Any, path: str) -> None:
         if isinstance(after, dict):
@@ -83,7 +94,7 @@ def unknowable_uuid_hits(
                 walk(before_dict.get(key), value, child_path)
             return
         if isinstance(after, list) and isinstance(before, list):
-            for i, (bv, av) in enumerate(zip(before, after)):
+            for i, (bv, av) in enumerate(zip(before, after, strict=False)):
                 walk(bv, av, f"{path}/{i}")
             # newly appended list elements
             for i in range(len(before), len(after)):
@@ -120,10 +131,8 @@ def tool_desc_claims_random(rec: Mapping[str, Any]) -> bool:
     return False
 
 
-def summarize_unknowable_uuid(rec: Mapping[str, Any]) -> Dict[str, Any]:
-    hits = unknowable_uuid_hits(
-        rec.get("state_before"), rec.get("state_after"), rec.get("action")
-    )
+def summarize_unknowable_uuid(rec: Mapping[str, Any]) -> dict[str, Any]:
+    hits = unknowable_uuid_hits(rec.get("state_before"), rec.get("state_after"), rec.get("action"))
     return {
         "has_unknowable_uuid": bool(hits),
         "n_hits": len(hits),

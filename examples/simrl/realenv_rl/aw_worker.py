@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Subprocess entry point for the pinned local AppWorld installation."""
 
 import contextlib
@@ -26,8 +40,12 @@ class Environment:
     def start(self, task_id, experiment, seed, load_ground_truth=True, simulation=None):
         self.close()
         self.world = self.AppWorld(
-            task_id=task_id, experiment_name=experiment, random_seed=seed,
-            ground_truth_mode="minimal", raise_on_failure=False, load_ground_truth=load_ground_truth,
+            task_id=task_id,
+            experiment_name=experiment,
+            random_seed=seed,
+            ground_truth_mode="minimal",
+            raise_on_failure=False,
+            load_ground_truth=load_ground_truth,
             show_api_response_schemas=False,
         )
         task = self.world.task
@@ -42,8 +60,11 @@ class Environment:
             self.simulation = SimulatedEpisode(self.world, self.tools, simulation)
         return {
             "instruction": task.instruction,
-            "apps": {app: description for app, description in task.app_descriptions.items()
-                     if app not in {"admin", "api_docs"}},
+            "apps": {
+                app: description
+                for app, description in task.app_descriptions.items()
+                if app not in {"admin", "api_docs"}
+            },
             "supervisor": task.supervisor,
         }
 
@@ -114,17 +135,22 @@ class Environment:
         # The evaluator reloads the persisted DBs for this episode.
         self.world.save_state()
         result = self.world.evaluate()
-        changed = [
-            test for test in (*result.passes, *result.failures)
-            if test.get("label") == "no_op_fail"
-        ]
+        changed = [test for test in (*result.passes, *result.failures) if test.get("label") == "no_op_fail"]
         passed = sum(test.get("label") == "no_op_fail" for test in result.passes)
         return {
-            "success": result.success, "passed": result.pass_count, "tests": result.num_tests,
+            "success": result.success,
+            "passed": result.pass_count,
+            "tests": result.num_tests,
             "goal_fraction": passed / len(changed) if changed else 0.0,
-            **({"reward_source": self.simulation.reward_source,
-                "lwm_invalid_outputs": self.simulation.invalid_outputs,
-                "lwm_calls": self.simulation.lwm_calls} if self.simulation is not None else {}),
+            **(
+                {
+                    "reward_source": self.simulation.reward_source,
+                    "lwm_invalid_outputs": self.simulation.invalid_outputs,
+                    "lwm_calls": self.simulation.lwm_calls,
+                }
+                if self.simulation is not None
+                else {}
+            ),
         }
 
     def capture_state_transitions(self, **kwargs):

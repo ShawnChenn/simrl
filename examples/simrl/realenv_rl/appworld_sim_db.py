@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Persist a simulated transition in the worker's episode-local AppWorld database."""
 
 from fastapi import HTTPException
@@ -15,8 +29,7 @@ def _key_values(table, key):
         return {"tilde_path": key}
     parts = key.split("/")
     if len(parts) != len(columns) or any(
-        not p.isascii() or not p.isdigit() or len(p) > 19 or not 0 < int(p) < 2**63
-        or str(int(p)) != p for p in parts
+        not p.isascii() or not p.isdigit() or len(p) > 19 or not 0 < int(p) < 2**63 or str(int(p)) != p for p in parts
     ):
         raise ValueError("expected positive integer row keys")
     return dict(zip(columns, map(int, parts), strict=True))
@@ -44,10 +57,14 @@ def _replace(session, models, app, actor, name, key, row, touched):
     predicate = " AND ".join(f"t.{column} = :{column}" for column in keys)
     # Resolve the physical id inside the same ownership scope as the LWM projection.
     # A key such as song_id or tilde_path can occur under many users.
-    record_id = session.connection().exec_driver_sql(
-        f"SELECT t.id FROM {name} t {table.join} WHERE ({table.where}) AND {predicate}",
-        {"actor": actor, **keys},
-    ).scalar_one_or_none()
+    record_id = (
+        session.connection()
+        .exec_driver_sql(
+            f"SELECT t.id FROM {name} t {table.join} WHERE ({table.where}) AND {predicate}",
+            {"actor": actor, **keys},
+        )
+        .scalar_one_or_none()
+    )
     model = models[name]
     record = session.get(model, record_id) if record_id is not None else None
     if app == "supervisor" and (record is None or row is None):
@@ -107,7 +124,7 @@ def persist_transition(world, app, actor, changes, expected):
         # AppWorld journals SQL when it executes, including statements later rolled back.
         # The evaluator reloads that journal when reading the saved terminal state.
         del db.tracker.changes[journal_size:]
-        if isinstance(exc, (DataError, IntegrityError, HTTPException, OverflowError)):
+        if isinstance(exc, DataError | IntegrityError | HTTPException | OverflowError):
             raise ValueError("invalid relational state in simulator output") from exc
         raise
     for model in touched:

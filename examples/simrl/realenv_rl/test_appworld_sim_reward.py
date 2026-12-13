@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Run with the pinned AppWorld Python and the recipe appworld directory on PYTHONPATH."""
 
 import json
@@ -12,7 +26,6 @@ from unittest.mock import patch
 from .appworld_sim import simulator_config
 from .aw_worker import Environment
 from .paths import APPWORLD_DATA as DATA
-
 
 ANSWER_TASK = "82e2fac_1"
 MESSAGE_TASK = "29caf6f_1"
@@ -35,7 +48,10 @@ class AppWorldSimRewardTest(unittest.TestCase):
         cls.addClassCleanup(cls.worker.close)
 
     def simulated_call(self, tool, arguments, response, changes):
-        reply = {"finish_reason": "stop", "message": {"content": json.dumps({"response": response, "changes": changes})}}
+        reply = {
+            "finish_reason": "stop",
+            "message": {"content": json.dumps({"response": response, "changes": changes})},
+        }
         with patch("realenv_rl.appworld_sim.complete_chat", return_value=reply):
             return self.worker.call(tool, arguments)
 
@@ -44,14 +60,17 @@ class AppWorldSimRewardTest(unittest.TestCase):
         action = {"answer": answer}
         success_patch = {"tasks": {"1": {"status": "success", "answer": answer}}}
         for label, settings, changes, expected in (
-            ("empty", {}, {}, False), ("predicted", {}, success_patch, True),
+            ("empty", {}, {}, False),
+            ("predicted", {}, success_patch, True),
             ("replay", {"reward_source": "replay"}, {}, True),
         ):
             with self.subTest(label=label):
                 self.worker.start(ANSWER_TASK, label, 42, simulation=simulator_config(**settings))
                 with patch.object(self.worker, "native_call", wraps=self.worker.native_call) as native:
                     response = {"message": "Task completed."}
-                    self.assertEqual(self.simulated_call("supervisor__complete_task", action, response, changes), response)
+                    self.assertEqual(
+                        self.simulated_call("supervisor__complete_task", action, response, changes), response
+                    )
                     score = self.worker.score()
                     self.assertEqual(score["success"], expected)
                     self.assertEqual(score["goal_fraction"], float(expected))
@@ -66,8 +85,11 @@ class AppWorldSimRewardTest(unittest.TestCase):
         actor = sim.account("phone")
         message_id = str(sim.counters["phone"]["user_text_messages"])
         private = json.loads((DATA / "tasks" / MESSAGE_TASK / "ground_truth/private_data.json").read_text())
-        message = {"sender_id": actor, "receiver_id": private["related_person_phone_user_id"],
-                   "message": ", ".join(private["director_movie_titles"])}
+        message = {
+            "sender_id": actor,
+            "receiver_id": private["related_person_phone_user_id"],
+            "message": ", ".join(private["director_movie_titles"]),
+        }
         sim.sessions["phone", "session"] = self.worker.world.task.supervisor["phone_number"]
         args = {"access_token": "session", "phone_number": "1234567890", "message": "different action text"}
         changes = {"user_text_messages": {message_id: message}}
@@ -82,16 +104,23 @@ class AppWorldSimRewardTest(unittest.TestCase):
             self.assertEqual(self.simulated_call("phone__send_text_message", args, response, changes), response)
             # Reject a whole transition even if it changed another table before failing.
             initial_alarm_id = str(sim.counters["phone"]["alarms"])
-            alarm = dict(time="13:00", label="rolled back", enabled=True, snooze_minutes=5,
-                         vibration=True, repeat_days=[])
+            alarm = dict(
+                time="13:00", label="rolled back", enabled=True, snooze_minutes=5, vibration=True, repeat_days=[]
+            )
             mixed = {"alarms": {initial_alarm_id: alarm}, **invalid}
             journal_size = len(db.tracker.changes)
             self.assertIn("error", self.simulated_call("phone__send_text_message", args, response, mixed))
             self.assertNotIn(initial_alarm_id, sim.state["phone"]["alarms"])
             self.assertEqual(len(db.tracker.changes), journal_size)
-            self.assertEqual(db.connection.execute("SELECT COUNT(*) FROM alarms WHERE id=?", (initial_alarm_id,)).fetchone()[0], 0)
-            self.simulated_call("supervisor__complete_task", {}, {"message": "Done"},
-                                {"tasks": {"1": {"status": "success", "answer": None}}})
+            self.assertEqual(
+                db.connection.execute("SELECT COUNT(*) FROM alarms WHERE id=?", (initial_alarm_id,)).fetchone()[0], 0
+            )
+            self.simulated_call(
+                "supervisor__complete_task",
+                {},
+                {"message": "Done"},
+                {"tasks": {"1": {"status": "success", "answer": None}}},
+            )
             score = self.worker.score()
             self.assertEqual(score["lwm_invalid_outputs"], 2)
             self.assertEqual(score["passed"], score["tests"])
@@ -102,26 +131,46 @@ class AppWorldSimRewardTest(unittest.TestCase):
         sim = self.worker.simulation
         actor = sim.account("file_system")
         db = self.worker.world.models["file_system"].SQLModel.db.connection
-        path, = db.execute("""
+        (path,) = db.execute(
+            """
             SELECT a.tilde_path FROM files a JOIN files b ON a.tilde_path=b.tilde_path
             WHERE a.user_id=? AND b.user_id!=? LIMIT 1
-        """, (actor, actor)).fetchone()
-        other = db.execute("SELECT * FROM files WHERE tilde_path=? AND user_id!=? ORDER BY id", (path, actor)).fetchall()
-        original = db.execute("SELECT id,path,created_at,record_hash FROM files WHERE tilde_path=? AND user_id=?",
-                              (path, actor)).fetchone()
+        """,
+            (actor, actor),
+        ).fetchone()
+        other = db.execute(
+            "SELECT * FROM files WHERE tilde_path=? AND user_id!=? ORDER BY id", (path, actor)
+        ).fetchall()
+        original = db.execute(
+            "SELECT id,path,created_at,record_hash FROM files WHERE tilde_path=? AND user_id=?", (path, actor)
+        ).fetchone()
         with patch.object(self.worker, "native_call", side_effect=AssertionError("native action during simulation")):
             sim.commit("file_system", {"files": {path: {"content": "edited in simulation"}}})
-            updated = db.execute("SELECT id,path,created_at,record_hash FROM files WHERE tilde_path=? AND user_id=?",
-                                 (path, actor)).fetchone()
+            updated = db.execute(
+                "SELECT id,path,created_at,record_hash FROM files WHERE tilde_path=? AND user_id=?", (path, actor)
+            ).fetchone()
             self.assertEqual(original[:3], updated[:3])
             self.assertNotEqual(original[3], updated[3])
             sim.commit("file_system", {"files": {path: None, "~/simrl-test.txt": {"content": "new"}}})
-            rows = db.execute("SELECT path,content FROM files WHERE tilde_path='~/simrl-test.txt' AND user_id=?",
-                              (actor,)).fetchall()
-            self.assertEqual(rows, [(self.worker.world.models["file_system"].User.by_id(actor).home_directory_path
-                                     + "simrl-test.txt", "new")])
-            self.assertEqual(other, db.execute("SELECT * FROM files WHERE tilde_path=? AND user_id!=? ORDER BY id",
-                                               (path, actor)).fetchall())
+            rows = db.execute(
+                "SELECT path,content FROM files WHERE tilde_path='~/simrl-test.txt' AND user_id=?", (actor,)
+            ).fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    (
+                        self.worker.world.models["file_system"].User.by_id(actor).home_directory_path
+                        + "simrl-test.txt",
+                        "new",
+                    )
+                ],
+            )
+            self.assertEqual(
+                other,
+                db.execute(
+                    "SELECT * FROM files WHERE tilde_path=? AND user_id!=? ORDER BY id", (path, actor)
+                ).fetchall(),
+            )
 
     def test_remove_playlist_and_its_memberships_in_one_patch(self):
         self.worker.start(ANSWER_TASK, "playlist", 42, simulation=simulator_config())
@@ -132,8 +181,9 @@ class AppWorldSimRewardTest(unittest.TestCase):
         linked = {key: None for key in memberships if key.split("/")[0] == playlist_id}
         sim.commit("spotify", {"playlists": {playlist_id: None}, "playlist_songs": linked})
         db = self.worker.world.models["spotify"].SQLModel.db.connection
-        self.assertEqual(db.execute("SELECT COUNT(*) FROM playlist_songs WHERE playlist_id=?",
-                                    (playlist_id,)).fetchone()[0], 0)
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM playlist_songs WHERE playlist_id=?", (playlist_id,)).fetchone()[0], 0
+        )
         self.assertNotIn(playlist_id, sim.state["spotify"]["playlists"])
 
 

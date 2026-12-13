@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Exercise the same worker RPC and native evaluator used by the DAPO launcher."""
 
 import json
@@ -12,15 +26,15 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "simrl"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "simrl"))
 
+from controlled_episode import ControlledEpisode, intervenes, intervention_rate, load_profile, task_controls
 from realenv_rl.appworld_sim import simulator_config
-from realenv_rl.paths import APPWORLD_DATA as DATA, APPWORLD_PYTHON
+from realenv_rl.paths import APPWORLD_DATA as DATA
+from realenv_rl.paths import APPWORLD_PYTHON
 from realenv_rl.rollout import Worker, prepare_root
 
-from controlled_episode import ControlledEpisode, intervention_rate, intervenes, load_profile, task_controls
-
+HERE = Path(__file__).resolve().parent
 TASK = "82e2fac_1"
 COMPLETE = "supervisor__complete_task"
 
@@ -76,8 +90,10 @@ class ControlScheduleTest(unittest.TestCase):
                 task_controls({**profile, "tasks": {TASK: override}}, TASK, {COMPLETE: {}})
 
 
-@unittest.skipUnless(__name__ == "__main__" or (APPWORLD_PYTHON.is_file() and DATA.is_dir()),
-                     "requires the AppWorld runtime (examples/simrl/appworld/setup.sh)")
+@unittest.skipUnless(
+    __name__ == "__main__" or (APPWORLD_PYTHON.is_file() and DATA.is_dir()),
+    "requires the AppWorld runtime (examples/simrl/appworld/setup.sh)",
+)
 class ControlledSimRLTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -101,19 +117,32 @@ class ControlledSimRLTest(unittest.TestCase):
         # Exercise legacy multi-turn profiles and replay gates independently of production defaults.
         profile["default"]["intervention"] = {"start_step": 25, "full_step": 45}
         profile["tasks"][TASK] = {
-            "turns": [{"turn": 1, "error": "busy"}, {"turn": 2, "withhold": True},
-                      {"turn": 3, "response_format": "result_envelope"}],
+            "turns": [
+                {"turn": 1, "error": "busy"},
+                {"turn": 2, "withhold": True},
+                {"turn": 3, "response_format": "result_envelope"},
+            ],
             "denied_tools": ["supervisor__show_addresses"],
             "unavailable_apps": ["spotify"],
-            "final_state": [{
-                "app": "supervisor", "table": "tasks", "key": "1",
-                "fields": {"status": "success", "answer": cls.answer},
-            }],
+            "final_state": [
+                {
+                    "app": "supervisor",
+                    "table": "tasks",
+                    "key": "1",
+                    "fields": {"status": "success", "answer": cls.answer},
+                }
+            ],
         }
         profile_path = directory / "profile.json"
         profile_path.write_text(json.dumps(profile))
-        cls.enterClassContext(patch.dict(os.environ, CONTROL_PROFILE=str(profile_path),
-                                         APPWORLD_PYTHON=str(APPWORLD_PYTHON), no_proxy="127.0.0.1"))
+        cls.enterClassContext(
+            patch.dict(
+                os.environ,
+                CONTROL_PROFILE=str(profile_path),
+                APPWORLD_PYTHON=str(APPWORLD_PYTHON),
+                no_proxy="127.0.0.1",
+            )
+        )
         # SQLite page reads against the shared filesystem can take minutes. Copy the
         # 131 MiB base DBs sequentially once, plus only the task exercised by this test.
         data = directory / "data"
@@ -226,8 +255,11 @@ class ControlledSimRLTest(unittest.TestCase):
         score = self.worker.request("score")
         self.assertTrue(score["control_applied"])
         self.assertTrue(score["success"])
-        records = [json.loads(line.removeprefix("controlled_rollout ")) for line in self.worker.log.read_text().splitlines()
-                   if line.startswith("controlled_rollout ")]
+        records = [
+            json.loads(line.removeprefix("controlled_rollout "))
+            for line in self.worker.log.read_text().splitlines()
+            if line.startswith("controlled_rollout ")
+        ]
         clean, controlled = records[-2:]
         self.assertFalse(clean["intervened"])
         self.assertFalse(clean["control_applied"])
@@ -245,8 +277,9 @@ class ControlledSimRLTest(unittest.TestCase):
             path.write_text(json.dumps(profile))
             with patch.dict(os.environ, CONTROL_PROFILE=str(path)):
                 with Worker(HERE / "worker.sh", self.root, self.directory, f"test-{i}", 300) as worker:
-                    worker.request("start", task_id=TASK, seed=42, experiment=self._testMethodName,
-                                   simulation=self.simulation)
+                    worker.request(
+                        "start", task_id=TASK, seed=42, experiment=self._testMethodName, simulation=self.simulation
+                    )
                     worker.request("call", tool=COMPLETE, arguments={"answer": self.answer})
                     self.assertEqual(worker.request("score")["success"], expected, fields)
 
@@ -281,8 +314,10 @@ class ControlledSimRLTest(unittest.TestCase):
         self.start(task_id="c901732_2")
         search, detail = "spotify__search_playlists", "spotify__show_playlist"
         ids = list(range(1, 12))
-        self.responses[search] = [{"playlist_id": 3, "title": "A", "song_ids": ids},
-                                  {"playlist_id": 4, "title": "B", "song_ids": []}]
+        self.responses[search] = [
+            {"playlist_id": 3, "title": "A", "song_ids": ids},
+            {"playlist_id": 4, "title": "B", "song_ids": []},
+        ]
         self.responses[detail] = {"playlist_id": 3, "songs": [{"id": i, "title": str(i)} for i in reversed(ids)]}
         ordered = self.call(search)
         self.assertEqual([row["title"] for row in ordered], ["A", "B"])
@@ -293,7 +328,9 @@ class ControlledSimRLTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ordered[0]["song_ids"])
         self.assertEqual([row["title"] for row in rows], list(map(str, ordered[0]["song_ids"])))
         self.call("spotify__show_song", song_id=180)
-        self.assertEqual(self.prompts[-1]["environment_summary"]["catalog_reference"]["requested_song"]["play_count"], 851)
+        self.assertEqual(
+            self.prompts[-1]["environment_summary"]["catalog_reference"]["requested_song"]["play_count"], 851
+        )
         self.start(task_id="c901732_2", global_step=1)
         self.responses[search] = [{"playlist_id": 3, "song_ids": ids}]
         self.assertEqual(self.call(search), self.responses[search])
@@ -311,8 +348,10 @@ class ControlledSimRLTest(unittest.TestCase):
         self.responses[voice] = [{"voice_message_id": 7}]
         self.assertEqual(self.call(voice, access_token="example"), self.responses[voice])
         summary = self.prompts[-1]["environment_summary"]
-        self.assertEqual([row["tool"] for row in summary["transition_context"]["recent_simulated_calls"]],
-                         ["phone__search_text_messages"])
+        self.assertEqual(
+            [row["tool"] for row in summary["transition_context"]["recent_simulated_calls"]],
+            ["phone__search_text_messages"],
+        )
         control = self.prompts[-1]["controllable_simulation_instructions"]
         self.assertIn("user_voice_messages", control["current_tool_control"]["instruction"])
         self.assertEqual(control["required_last_api"], COMPLETE)

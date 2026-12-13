@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Roll out a 9B policy against an AppWorld environment backend."""
 
 import json
@@ -40,8 +54,12 @@ class Worker:
         with self.log.open("ab") as log:
             self.process = subprocess.Popen(
                 [str(python), "-B", "-m", "realenv_rl.aw_worker"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
-                text=True, encoding="utf-8", env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                encoding="utf-8",
+                env=env,
             )
         self.responses = queue.Queue()
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -138,8 +156,12 @@ class Episode:
         return float(self.score["success"]) + shaping * self.score["goal_fraction"]
 
     def stats(self):
-        return {**self.score, "turns": len(self.turns),
-                "tokens": sum(len(turn.tokens) for turn in self.turns), "end": self.end}
+        return {
+            **self.score,
+            "turns": len(self.turns),
+            "tokens": sum(len(turn.tokens) for turn in self.turns),
+            "end": self.end,
+        }
 
 
 def collect(worker, policy, task, experiment, seed, args, *, score=True, record=False):
@@ -182,7 +204,7 @@ def collect(worker, policy, task, experiment, seed, args, *, score=True, record=
                     episode.trace.append({"action": action, "observation": observation})
             encoded = json_text(observation)
             if len(encoded) > args.observation_chars:
-                encoded = json_text({"truncated_observation": encoded[:args.observation_chars]})
+                encoded = json_text({"truncated_observation": encoded[: args.observation_chars]})
             messages += [
                 {"role": "assistant", "content": action_text.replace("<", "\\u003c")},
                 {"role": "user", "content": "AppWorld observation:\n" + encoded},

@@ -96,6 +96,14 @@ DEFAULT_IGNORE_DIRS = (
 
 # Individual files that are exempt. Use sparingly and document why.
 DEFAULT_IGNORE_FILES = (
+    # Compatibility symlink for existing jobs. The target run_qwen3_5_9b_fsdp.sh is checked.
+    "examples/controlled_simrl/train.sh",
+    # SimRL worker, setup, evaluation and inference helpers have no training backend.
+    "examples/controlled_simrl/worker.sh",
+    "examples/simrl/appworld/setup.sh",
+    "examples/simrl/eval_appworld_fidelity.sh",
+    "examples/simrl/vllm_host_qwenAgentWorld.sh",
+    "examples/simrl/vllm_runtime_env.sh",
     # Inference-only entry point — no train-backend in the name.
     "examples/generation/run_deepseek_llm_7b.sh",
     # Diffusion (flow-grpo) example using the vllm_omni rollout; the ``omni``

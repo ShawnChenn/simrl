@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """verl agent loop that rolls a policy out against real AppWorld API calls.
 
 One instance is created per trajectory, so ``self`` holds that episode's state. The episode
@@ -20,12 +34,12 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from realenv_rl.rollout import SYSTEM, WorkerError, json_text, parse_action
+
+from realenv_verl.appworld_pool import episode_name, get_pool
 from verl.experimental.agent_loop.agent_loop import AgentLoopBase, AgentLoopOutput
 from verl.utils.profiler import simple_timer
 from verl.utils.rollout_trace import rollout_trace_op
-
-from realenv_rl.rollout import SYSTEM, WorkerError, json_text, parse_action
-from realenv_verl.appworld_pool import episode_name, get_pool
 
 logger = logging.getLogger(__file__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
@@ -112,8 +126,11 @@ class AppWorldAgentLoop(AgentLoopBase):
         # also labels train-split *evaluation* rows with data_source=appworld_train.
         if self.simulation is not None and not extra_info.get("split"):
             raise ValueError("SimRL needs the official split in extra_info.split")
-        simulate = (self.simulation is not None and extra_info.get("split") == "train"
-                    and kwargs.get("data_source", "appworld") == "appworld")
+        simulate = (
+            self.simulation is not None
+            and extra_info.get("split") == "train"
+            and kwargs.get("data_source", "appworld") == "appworld"
+        )
 
         metrics: dict[str, Any] = {}
         state = {"success": False, "goal_fraction": 0.0, "passed": 0, "tests": 0}
@@ -140,7 +157,12 @@ class AppWorldAgentLoop(AgentLoopBase):
                 # TransferQueue passes the trainer's step as per-rollout metadata.
                 settings["global_step"] = int(kwargs.get("global_steps", extra_info.get("global_step", 0)))
             context = await self._request(
-                worker, "start", task_id=task_id, experiment=episode_name(task_id), seed=seed, **settings,
+                worker,
+                "start",
+                task_id=task_id,
+                experiment=episode_name(task_id),
+                seed=seed,
+                **settings,
             )
             stage = "building the initial prompt"
             messages = [

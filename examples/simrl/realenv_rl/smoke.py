@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Check AppWorld, simulated rollout wiring, or the GSPO objective."""
 
 import argparse
@@ -17,20 +31,20 @@ def check_objective():
 
     from .gspo import clipped_loss, group_advantages, loss_and_slope
 
-    advantages = group_advantages([0., 1.])
-    assert advantages == [-1., 1.]
-    assert group_advantages([0.25, 0.25]) == [0., 0.]
-    assert loss_and_slope(0., 0., 1., 0.0003, 0.0004) == (-1., -1., 1.)
-    assert loss_and_slope(math.log(1.001), 0., 1., 0.0003, 0.0004)[1] == 0.
-    assert loss_and_slope(math.log(0.999), 0., -1., 0.0003, 0.0004)[1] == 0.
+    advantages = group_advantages([0.0, 1.0])
+    assert advantages == [-1.0, 1.0]
+    assert group_advantages([0.25, 0.25]) == [0.0, 0.0]
+    assert loss_and_slope(0.0, 0.0, 1.0, 0.0003, 0.0004) == (-1.0, -1.0, 1.0)
+    assert loss_and_slope(math.log(1.001), 0.0, 1.0, 0.0003, 0.0004)[1] == 0.0
+    assert loss_and_slope(math.log(0.999), 0.0, -1.0, 0.0003, 0.0004)[1] == 0.0
 
-    turns = [torch.tensor([-1., -2.], requires_grad=True), torch.tensor([-3.], requires_grad=True)]
+    turns = [torch.tensor([-1.0, -2.0], requires_grad=True), torch.tensor([-3.0], requires_grad=True)]
     current = torch.cat(turns).mean()
     old = current.detach() - 0.0002
     clip_low, clip_high = 0.0003, 0.0004
-    direct = clipped_loss(current - old, 1., clip_low, clip_high)
+    direct = clipped_loss(current - old, 1.0, clip_low, clip_high)
     expected = torch.autograd.grad(direct, turns)
-    _, slope, _ = loss_and_slope(current.item(), old.item(), 1., clip_low, clip_high)
+    _, slope, _ = loss_and_slope(current.item(), old.item(), 1.0, clip_low, clip_high)
     for turn, gradient in zip(turns, expected, strict=True):
         (turn.sum() * (slope / 3)).backward()
         torch.testing.assert_close(turn.grad, gradient)
@@ -70,9 +84,15 @@ def check_lwm():
     snapshot = {
         "context": context,
         "initial_state": {"simple_note": {"notes": [{"note_id": 7, "title": "Grounded"}]}},
-        "tools": {name: {"name": name, "parameters": {
-            "properties": {"note_id": {"type": "integer"}}, "required": ["note_id"],
-        }}},
+        "tools": {
+            name: {
+                "name": name,
+                "parameters": {
+                    "properties": {"note_id": {"type": "integer"}},
+                    "required": ["note_id"],
+                },
+            }
+        },
         "response_schemas": {},
     }
     requests = []
@@ -84,20 +104,33 @@ def check_lwm():
         assert "note_id" in messages[-1]["content"]
         requests.append(messages)
         simulated = {"note_id": 7, "title": "Grounded"}
-        return io.StringIO(json.dumps({"choices": [{
-            "finish_reason": "stop", "message": {"content": (
-                "<predicted_observation>" + json.dumps(simulated) + "</predicted_observation>"
-            )},
-        }]}))
+        return io.StringIO(
+            json.dumps(
+                {
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "content": (
+                                    "<predicted_observation>" + json.dumps(simulated) + "</predicted_observation>"
+                                )
+                            },
+                        }
+                    ]
+                }
+            )
+        )
 
     class Policy:
         def __init__(self):
-            self.schedule = iter([
-                {"tool": "list_apis", "arguments": {"app": "simple_note"}},
-                {"tool": name, "arguments": {"note_id": 7}},
-                {"tool": name, "arguments": {"note_id": 7}},
-                {"tool": "finish", "arguments": {}},
-            ])
+            self.schedule = iter(
+                [
+                    {"tool": "list_apis", "arguments": {"app": "simple_note"}},
+                    {"tool": name, "arguments": {"note_id": 7}},
+                    {"tool": name, "arguments": {"note_id": 7}},
+                    {"tool": "finish", "arguments": {}},
+                ]
+            )
             self.prompts = []
 
         def prompt(self, messages):
@@ -111,15 +144,19 @@ def check_lwm():
             return Turn(prompt, [2]), json.dumps(next(self.schedule)), True
 
     simulator = AppWorldLWM(
-        {"train-id": snapshot}, 42, "http://127.0.0.1:8000/v1", "mock-model",
-        "{tool_definitions}{demonstrations}", 5, 100,
+        {"train-id": snapshot},
+        42,
+        "http://127.0.0.1:8000/v1",
+        "mock-model",
+        "{tool_definitions}{demonstrations}",
+        5,
+        100,
     )
     args = SimpleNamespace(max_turns=8, max_new_tokens=16, max_context=100, observation_chars=4000)
     with patch("realenv_rl.lwm_env.urlopen", mock_endpoint):
         for trial in (1, 2):
             policy = Policy()
-            episode = collect(simulator, policy, "train-id", f"smoke-{trial}", 42, args,
-                              score=False, record=True)
+            episode = collect(simulator, policy, "train-id", f"smoke-{trial}", 42, args, score=False, record=True)
             assert episode.end == "finish" and episode.score == {} and len(episode.trace) == 3
             assert name in policy.prompts[1]
             assert "Grounded" in policy.prompts[2]
@@ -146,15 +183,17 @@ def main():
     if not (args.output or args.objective or args.lwm):
         parser.error("Pass --output for real AppWorld, --objective for GSPO, or --lwm for simulator wiring")
     assert parse_action('think</think>\n{"tool":"finish","arguments":{}}') == {
-        "tool": "finish", "arguments": {},
+        "tool": "finish",
+        "arguments": {},
     }
     if args.objective:
         check_objective()
     if args.lwm:
         check_lwm()
     if args.output:
-        check_appworld(args.output.resolve(), args.appworld_python.absolute(),
-                       args.appworld_data.resolve(), args.timeout)
+        check_appworld(
+            args.output.resolve(), args.appworld_python.absolute(), args.appworld_data.resolve(), args.timeout
+        )
 
 
 if __name__ == "__main__":

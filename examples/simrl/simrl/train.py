@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Train Qwen3.5-9B with on-policy RLOO from simulated MCP episodes."""
 
 import argparse
@@ -10,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 from .rollout import Turn, collect, leave_one_out
-from .world import AgentWorld, TOOLS, WorldError, dump, load_tasks
+from .world import TOOLS, AgentWorld, WorldError, dump, load_tasks
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_POLICY = Path(os.environ.get("MODEL_PATH", ROOT.parents[2] / "Qwen3.5-9B"))
@@ -30,17 +44,22 @@ class Policy:
         torch.cuda.set_device(self.device)
         self.tokenizer = AutoTokenizer.from_pretrained(args.policy, local_files_only=True)
         base = AutoModelForImageTextToText.from_pretrained(
-            args.policy, dtype=torch.bfloat16, local_files_only=True,
+            args.policy,
+            dtype=torch.bfloat16,
+            local_files_only=True,
         )
         if adapter is not None:
             self.model = PeftModel.from_pretrained(base, adapter, is_trainable=training)
         elif training:
-            self.model = get_peft_model(base, LoraConfig(
-                task_type="CAUSAL_LM",
-                r=args.lora_rank,
-                lora_alpha=2 * args.lora_rank,
-                target_modules=r".*\.language_model\..*\.(q_proj|v_proj)",
-            ))
+            self.model = get_peft_model(
+                base,
+                LoraConfig(
+                    task_type="CAUSAL_LM",
+                    r=args.lora_rank,
+                    lora_alpha=2 * args.lora_rank,
+                    target_modules=r".*\.language_model\..*\.(q_proj|v_proj)",
+                ),
+            )
         else:
             self.model = base
         self.model.to(self.device)
@@ -63,15 +82,19 @@ class Policy:
     def sample(self, messages):
         self.model.eval()
         ids = self.tokenizer.apply_chat_template(
-            messages, tools=TOOLS, enable_thinking=self.args.thinking,
-            add_generation_prompt=True, tokenize=True, return_tensors="pt",
+            messages,
+            tools=TOOLS,
+            enable_thinking=self.args.thinking,
+            add_generation_prompt=True,
+            tokenize=True,
+            return_tensors="pt",
             return_dict=True,
         )["input_ids"]
         if ids.shape[-1] + self.args.max_new_tokens > self.args.max_context:
             return None
         with self.torch.inference_mode():
             sequence = self.model.generate(ids.to(self.device), generation_config=self.generation)
-        output = sequence[0, ids.shape[-1]:].tolist()
+        output = sequence[0, ids.shape[-1] :].tolist()
         stopped = bool(output and output[-1] == self.stop_id)
         text = self.tokenizer.decode(output[:-1] if stopped else output, skip_special_tokens=False)
         return Turn(ids[0].tolist(), output), text, stopped
@@ -86,7 +109,7 @@ class Policy:
         optimizer.zero_grad(set_to_none=True)
         loss_total, tokens = 0.0, 0
         scale = len(episodes) * self.args.max_new_tokens
-        for episode, weight in zip(episodes, weights):
+        for episode, weight in zip(episodes, weights, strict=False):
             if weight == 0:
                 continue
             for turn in episode.turns:
@@ -94,13 +117,20 @@ class Policy:
                     continue
                 targets = self.torch.tensor(turn.output_ids, device=self.device)
                 inputs = self.torch.tensor(
-                    [turn.input_ids + turn.output_ids[:-1]], device=self.device,
+                    [turn.input_ids + turn.output_ids[:-1]],
+                    device=self.device,
                 )
                 # Predict each sampled token from its original prefix. Prompts and tool
                 # observations serve as context and contribute no target tokens.
-                logits = self.model(
-                    input_ids=inputs, use_cache=False, logits_to_keep=targets.numel(),
-                ).logits[0].float()
+                logits = (
+                    self.model(
+                        input_ids=inputs,
+                        use_cache=False,
+                        logits_to_keep=targets.numel(),
+                    )
+                    .logits[0]
+                    .float()
+                )
                 if logits.shape[0] != targets.numel():
                     raise RuntimeError("Policy architecture did not honor logits_to_keep")
                 loss = (weight / scale) * F.cross_entropy(logits, targets, reduction="sum")
@@ -110,7 +140,9 @@ class Policy:
         if not tokens or not math.isfinite(loss_total):
             raise RuntimeError(f"Invalid policy update: {tokens=}, {loss_total=}")
         self.torch.nn.utils.clip_grad_norm_(
-            [p for p in self.model.parameters() if p.requires_grad], 1.0, error_if_nonfinite=True,
+            [p for p in self.model.parameters() if p.requires_grad],
+            1.0,
+            error_if_nonfinite=True,
         )
         optimizer.step()
         return loss_total, tokens
@@ -123,15 +155,18 @@ def save_checkpoint(directory, step, updates, signature, policy, optimizer, rng)
         temporary.mkdir()
         policy.model.save_pretrained(temporary / "adapter")
         policy.tokenizer.save_pretrained(temporary / "adapter")
-        policy.torch.save({
-            "step": step,
-            "updates": updates,
-            "signature": signature,
-            "optimizer": optimizer.state_dict(),
-            "task_rng": rng.getstate(),
-            "torch_rng": policy.torch.get_rng_state(),
-            "cuda_rng": policy.torch.cuda.get_rng_state(policy.device),
-        }, temporary / "train_state.pt")
+        policy.torch.save(
+            {
+                "step": step,
+                "updates": updates,
+                "signature": signature,
+                "optimizer": optimizer.state_dict(),
+                "task_rng": rng.getstate(),
+                "torch_rng": policy.torch.get_rng_state(),
+                "cuda_rng": policy.torch.cuda.get_rng_state(policy.device),
+            },
+            temporary / "train_state.pt",
+        )
         temporary.rename(path)
 
 
@@ -160,7 +195,9 @@ def make_parser():
     parser.add_argument("--evaluate", action="store_true", help="Roll out each task once without updating")
     parser.add_argument("--adapter", type=Path, help="Load a trained adapter for --evaluate")
     parser.add_argument(
-        "--reward-source", choices=("lwm", "deterministic"), default="lwm",
+        "--reward-source",
+        choices=("lwm", "deterministic"),
+        default="lwm",
         help="State the reward reads: the simulator's claimed state (default) or the deterministic oracle",
     )
     return parser
@@ -168,8 +205,15 @@ def make_parser():
 
 def validate(parser, args):
     positive = (
-        "steps", "max_turns", "max_new_tokens", "max_context", "world_max_tokens",
-        "world_timeout", "save_every", "lora_rank", "lr",
+        "steps",
+        "max_turns",
+        "max_new_tokens",
+        "max_context",
+        "world_max_tokens",
+        "world_timeout",
+        "save_every",
+        "lora_rank",
+        "lr",
     )
     for field in positive:
         value = getattr(args, field)
@@ -219,21 +263,27 @@ def main():
     tasks = load_tasks(args.data)
     template = args.world_prompt.read_text()
     signature = config_signature(args, template)
-    world = AgentWorld(args.world_url, args.world_model, os.getenv("SIMRL_WORLD_API_KEY", "EMPTY"),
-                       template, args.world_timeout, args.world_max_tokens)
+    world = AgentWorld(
+        args.world_url,
+        args.world_model,
+        os.getenv("SIMRL_WORLD_API_KEY", "EMPTY"),
+        template,
+        args.world_timeout,
+        args.world_max_tokens,
+    )
     import torch
 
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
-    step, updates, state = 0, 0, None
+    resume_step, updates, state = 0, 0, None
     if args.resume:
         state = torch.load(args.resume / "train_state.pt", map_location="cpu", weights_only=True)
         if state["signature"] != signature:
             parser.error("Checkpoint was created with different training data or settings")
-        step, updates = state["step"], state["updates"]
-        if step >= args.steps:
+        resume_step, updates = state["step"], state["updates"]
+        if resume_step >= args.steps:
             parser.error("--steps must exceed the checkpoint step")
-        if any(int(path.name.split("-")[-1]) > step for path in args.output.glob("checkpoint-*")):
+        if any(int(path.name.split("-")[-1]) > resume_step for path in args.output.glob("checkpoint-*")):
             parser.error("Resume the latest checkpoint in --output")
 
     adapter = args.resume / "adapter" if args.resume else args.adapter
@@ -253,11 +303,15 @@ def main():
                 row = dump(summarise(task, [episode]))
                 print(row, file=log)
                 print(row, flush=True)
-        print(dump({
-            "total": len(tasks),
-            "pass@1": total / len(tasks),
-            "pass@1_shadow": shadow / len(tasks),
-        }))
+        print(
+            dump(
+                {
+                    "total": len(tasks),
+                    "pass@1": total / len(tasks),
+                    "pass@1_shadow": shadow / len(tasks),
+                }
+            )
+        )
         return
 
     optimizer = torch.optim.AdamW([p for p in policy.model.parameters() if p.requires_grad], lr=args.lr)
@@ -268,7 +322,7 @@ def main():
         torch.cuda.set_rng_state(state["cuda_rng"], policy.device)
         # Any metric records after the restored checkpoint correspond to discarded updates.
         prior = metrics.read_text().split("\n")[:-1] if metrics.exists() else []
-        retained = [line for line in prior if json.loads(line)["step"] <= step]
+        retained = [line for line in prior if json.loads(line)["step"] <= resume_step]
         temporary = args.output / ".metrics.resume"
         temporary.write_text("".join(line + "\n" for line in retained))
         temporary.replace(metrics)
@@ -276,21 +330,25 @@ def main():
         save_checkpoint(args.output, 0, updates, signature, policy, optimizer, rng)
 
     with metrics.open("a", buffering=1) as log:
-        for step in range(step + 1, args.steps + 1):
+        for step in range(resume_step + 1, args.steps + 1):
             task = rng.choice(tasks)
             try:
                 episodes = [
-                    collect(task, policy, world, args.max_turns, args.reward_source)
-                    for _ in range(args.group_size)
+                    collect(task, policy, world, args.max_turns, args.reward_source) for _ in range(args.group_size)
                 ]
             except WorldError as exc:
                 parser.exit(1, f"World model failed at step {step} (task {task.id}): {exc}\n")
             loss, tokens = policy.update(episodes, optimizer)
             updates += int(loss is not None)
-            row = dump({
-                **summarise(task, episodes), "step": step, "updates": updates,
-                "loss": loss, "train_tokens": tokens,
-            })
+            row = dump(
+                {
+                    **summarise(task, episodes),
+                    "step": step,
+                    "updates": updates,
+                    "loss": loss,
+                    "train_tokens": tokens,
+                }
+            )
             print(row, file=log)
             print(row, flush=True)
             if step == args.steps or step % args.save_every == 0:

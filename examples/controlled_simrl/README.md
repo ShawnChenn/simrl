@@ -6,7 +6,7 @@ Prepare the worker and model paths using the [SimRL migration guide](../simrl/RE
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh
-bash examples/controlled_simrl/train.sh
+bash examples/controlled_simrl/run_qwen3_5_9b_fsdp.sh
 ```
 
 The launcher uses the active Python environment and starts a local Ray instance with a 64-CPU limit by default. To use an existing cluster, set `APPWORLD_RAY_ADDRESS` to its address or `auto`. The cluster supplies the resources in that mode. The launcher discovers an installed `appworld-42b5bcf` next to the checkout and falls back to the default user installation. `APPWORLD_RUNTIME`, `APPWORLD_PYTHON` and `APPWORLD_DATA` can select another installation. The default GPU split is simulator 0–3 and policy 4–7. Four agent workers with `POOL_SIZE=16` provide 64 AppWorld slots per node. Use `CONTROL_PROFILE=/absolute/path/to/controls.json` to select a different experiment. Worker logs and native replay state default to `${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl` and can be moved with `CONTROLLED_APPWORLD_ROOT`.
@@ -75,7 +75,7 @@ smoke_dir=$(mktemp -d)
 TOTAL_TRAINING_STEPS=1 TRAIN_BATCH_SIZE=4 PPO_MINI_BATCH_SIZE=4 ROLLOUT_N=2 \
   AGENT_WORKERS=1 POOL_SIZE=4 MAX_TURNS=4 MAX_RESPONSE_LENGTH=4096 OVERLONG_BUFFER_LEN=512 \
   ENABLE_FILTER_GROUPS=False TEST_FREQ=-1 LOGGER='["console"]' \
-  CONTROLLED_APPWORLD_ROOT="$smoke_dir/appworld" bash examples/controlled_simrl/train.sh \
+  CONTROLLED_APPWORLD_ROOT="$smoke_dir/appworld" bash examples/controlled_simrl/run_qwen3_5_9b_fsdp.sh \
   trainer.default_local_dir="$smoke_dir/checkpoints" hydra.run.dir="$smoke_dir/hydra" \
   2>&1 | tee "$smoke_dir/train.log"
 ```

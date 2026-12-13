@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Action-addressed pre-call file-system facts for the v5 contract prompt."""
 
 
@@ -7,7 +21,7 @@ def _home_key(path, home):
     if not isinstance(path, str) or path != path.strip() or "//" in path:
         return None
     if path.startswith(home):
-        path = "~/" + path[len(home):]
+        path = "~/" + path[len(home) :]
     if not path.startswith("~/") or path.count("~/") != 1 or home in path[1:]:
         return None
     return path.rstrip("/")
@@ -57,11 +71,14 @@ def refine_file_prompt(payload):
             parent = parent.rstrip("/").rsplit("/", 1)[0] + "/"
         paths = dict(lookups.get("file_paths", {}))
         paths["compressed_file_path"] = {
-            "absolute_path": absolute_archive, "files_key": archive, "present": archive in files,
+            "absolute_path": absolute_archive,
+            "files_key": archive,
+            "present": archive in files,
             "ancestor_directory_presence": parents,
         }
         paths["directory_path"] = {
-            "directories_key": source, "present": source in directories,
+            "directories_key": source,
+            "present": source in directories,
             "file_keys_in_source": sorted(key for key in files if key.startswith(source)),
         }
         payload["current_lookups"] = {**lookups, "file_paths": paths}

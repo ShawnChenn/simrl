@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Extract static AppWorld message branches without running the API."""
 
 import ast
@@ -9,7 +23,7 @@ def functions(path):
 
 
 def sites(node, conditions=()):
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
         return
     yield node, conditions
     if isinstance(node, ast.If):
@@ -33,7 +47,7 @@ def call_name(node):
 
 def message_value(node):
     if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict):
-        for key, value in zip(node.value.keys, node.value.values):
+        for key, value in zip(node.value.keys, node.value.values, strict=False):
             if isinstance(key, ast.Constant) and key.value == "message":
                 return "success", value
     if isinstance(node, ast.Call):
@@ -71,8 +85,12 @@ def shared_errors(source):
     missing_id = direct_templates(authentication["raise_does_not_exist_error_with_id"])["failure"]
     return {
         "by_id_or_raise": [{**template, "when": ["Lookup by ID found no resource"]} for template in missing_id],
-        "check_authorization_to_resource": direct_templates(authentication["check_authorization_to_resource"])["failure"],
-        "if_sort_by_is_invalid_raise_error": direct_templates(pagination["if_sort_by_is_invalid_raise_error"])["failure"],
+        "check_authorization_to_resource": direct_templates(authentication["check_authorization_to_resource"])[
+            "failure"
+        ],
+        "if_sort_by_is_invalid_raise_error": direct_templates(pagination["if_sort_by_is_invalid_raise_error"])[
+            "failure"
+        ],
     }
 
 

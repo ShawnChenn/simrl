@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """AgentWorld observations and state transitions for AppWorld training."""
 
 import json
@@ -10,23 +24,44 @@ from pathlib import Path
 from random import SystemRandom
 
 from .appworld_prompt import (
-    external_like_id, funding_card_at_start, funding_card_id, tool_contracts, transaction_visibility_at_start,
+    external_like_id,
+    funding_card_at_start,
+    funding_card_id,
+    tool_contracts,
+    transaction_visibility_at_start,
 )
 from .appworld_response import response_context
-from .appworld_state import TABLES, action_context, actor_id, apply_patch, canonical, fields, next_ids, row_patch, snapshot
+from .appworld_state import (
+    TABLES,
+    action_context,
+    actor_id,
+    apply_patch,
+    canonical,
+    fields,
+    next_ids,
+    row_patch,
+    snapshot,
+)
 from .appworld_tools import local_observation
-from .eval_state import CONTRACT_PROMPTS, make_messages, response_format, unique_fields, invalid_constant
+from .eval_state import CONTRACT_PROMPTS, invalid_constant, make_messages, response_format, unique_fields
 from .lwm_env import DEFAULT_MODEL, TransientSimulatorError, complete_chat
-
 
 logger = logging.getLogger(__name__)
 LWM_RETRY_DELAY_MAX = 2.0
 retry_rng = SystemRandom()
 
 
-def simulator_config(url="http://127.0.0.1:8000/v1", model=DEFAULT_MODEL, timeout=180,
-                     max_tokens=8192, thinking_budget=1024, prompt="appworld-contract",
-                     history_chars=32000, reward_source="sim_state", retries=0):
+def simulator_config(
+    url="http://127.0.0.1:8000/v1",
+    model=DEFAULT_MODEL,
+    timeout=180,
+    max_tokens=8192,
+    thinking_budget=1024,
+    prompt="appworld-contract",
+    history_chars=32000,
+    reward_source="sim_state",
+    retries=0,
+):
     if not 0 <= thinking_budget < max_tokens or not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("SimRL requires 0 <= thinking budget < completion limit and a positive timeout")
     if reward_source not in {"sim_state", "replay"}:
@@ -37,9 +72,18 @@ def simulator_config(url="http://127.0.0.1:8000/v1", model=DEFAULT_MODEL, timeou
         raise ValueError("SimRL requires a non-negative simulator history budget")
     if type(retries) is not int or retries < 0:
         raise ValueError("SimRL requires a non-negative integer number of LWM retries")
-    return dict(url=url, model=model, timeout=timeout, max_tokens=max_tokens,
-                thinking_budget=thinking_budget, presence_penalty=0, prompt=prompt,
-                history_chars=history_chars, reward_source=reward_source, retries=retries)
+    return dict(
+        url=url,
+        model=model,
+        timeout=timeout,
+        max_tokens=max_tokens,
+        thinking_budget=thinking_budget,
+        presence_penalty=0,
+        prompt=prompt,
+        history_chars=history_chars,
+        reward_source=reward_source,
+        retries=retries,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -104,7 +148,7 @@ class SimulatedEpisode:
             home = context.get("home_directory_path")
             path = extra["resolved_path"]
             if home and path.startswith(home):
-                path = "~/" + path[len(home):]
+                path = "~/" + path[len(home) :]
             if path in self.touched_files:
                 extra.pop("file_metadata", None)
         return context, extra
@@ -112,10 +156,12 @@ class SimulatedEpisode:
     def setup_facts(self, app, api):
         supervisor = self.world.models["supervisor"]
         if api == "login" or (app == "supervisor" and api == "show_account_passwords"):
-            passwords = [p.to_dict(humanize=True) for p in supervisor.AccountPassword.all()
-                         if app == "supervisor" or p.account_name == app]
-            return {"account_passwords_at_task_start": passwords,
-                    "supervisor_profile": self.world.task.supervisor}
+            passwords = [
+                p.to_dict(humanize=True)
+                for p in supervisor.AccountPassword.all()
+                if app == "supervisor" or p.account_name == app
+            ]
+            return {"account_passwords_at_task_start": passwords, "supervisor_profile": self.world.task.supervisor}
         if app == "supervisor":
             if api == "show_profile":
                 return {"profile": supervisor.Supervisor.all()[0].to_dict(humanize=True)}
@@ -138,15 +184,21 @@ class SimulatedEpisode:
         action = {"name": tool, "arguments": prompt_args}
         clock = self.world.task.datetime.isoformat()
         use_owner_state = "access_token" not in arguments or owner_session
-        projected = (use_owner_state and app in TABLES and app in self.world.models
-                     and self.account(app) is not None)
+        projected = use_owner_state and app in TABLES and app in self.world.models and self.account(app) is not None
         facts = self.setup_facts(app, api)
         if "access_token" in arguments:
             facts["known_session_for_app"] = known_session
         if projected:
             context, extra = self.context(app, tool, prompt_args)
-            row = dict(app=app, actor_id=self.actors[app], action=action, state_before=self.state[app],
-                       next_ids=self.counters[app], action_context=context, response_context={**extra, **facts})
+            row = dict(
+                app=app,
+                actor_id=self.actors[app],
+                action=action,
+                state_before=self.state[app],
+                next_ids=self.counters[app],
+                action_context=context,
+                response_context={**extra, **facts},
+            )
             target = external_like_id(row)
             visibility = None
             if target is not None:
@@ -159,19 +211,41 @@ class SimulatedEpisode:
             card_id = funding_card_id(action)
             card = None
             if card_id is not None and "admin" in self.world.models:
-                card = funding_card_at_start(self.world.models[app].SQLModel.db.connection,
-                                             self.world.models["admin"].SQLModel.db.connection,
-                                             self.actors[app], card_id, clock)
-            messages = make_messages({"task_time": clock}, row, self.initial[app], paired=True,
-                                     contract=self.contracts[tool], task_start_visibility=visibility, task_start_card=card,
-                                     contract_variant=self.config.get("prompt", "appworld-contract"))
+                card = funding_card_at_start(
+                    self.world.models[app].SQLModel.db.connection,
+                    self.world.models["admin"].SQLModel.db.connection,
+                    self.actors[app],
+                    card_id,
+                    clock,
+                )
+            messages = make_messages(
+                {"task_time": clock},
+                row,
+                self.initial[app],
+                paired=True,
+                contract=self.contracts[tool],
+                task_start_visibility=visibility,
+                task_start_card=card,
+                contract_variant=self.config.get("prompt", "appworld-contract"),
+            )
         else:
             payload = {"task_time": clock, "tool": self.tools[tool], "context": facts, "action": action}
-            messages = [{"role": "system", "content": "Simulate the AppWorld API response using the tool "
-                         "and prior turns. Return JSON with response and an empty changes object."},
-                        {"role": "user", "content": json.dumps(
-                            payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
-                        )}]
+            messages = [
+                {
+                    "role": "system",
+                    "content": "Simulate the AppWorld API response using the tool "
+                    "and prior turns. Return JSON with response and an empty changes object.",
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        payload,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ),
+                },
+            ]
         # Carry information outside the DB projection (e.g. login and catalog reads).
         # Keep the current state and action in the final message even for long episodes.
         # history_chars bounds how much of that replay enters the prompt. It is the largest
@@ -193,7 +267,9 @@ class SimulatedEpisode:
             # prevented reuse of all the stable state/schema content that followed it.
             messages[-1]["content"] = json.dumps(
                 {**payload, "recent_simulated_calls": recent[::-1]},
-                ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
             )
         return messages, app if projected else None
 
@@ -212,10 +288,15 @@ class SimulatedEpisode:
             started = time.monotonic()
             try:
                 choice = complete_chat(
-                    cfg["url"].rstrip("/") + "/chat/completions", cfg["model"], messages,
-                    cfg["timeout"], cfg["max_tokens"], os.environ.get("LWM_API_KEY", "EMPTY"),
+                    cfg["url"].rstrip("/") + "/chat/completions",
+                    cfg["model"],
+                    messages,
+                    cfg["timeout"],
+                    cfg["max_tokens"],
+                    os.environ.get("LWM_API_KEY", "EMPTY"),
                     response_format=response_format(projection, True),
-                    thinking_token_budget=cfg["thinking_budget"], presence_penalty=cfg["presence_penalty"],
+                    thinking_token_budget=cfg["thinking_budget"],
+                    presence_penalty=cfg["presence_penalty"],
                 )
             except TransientSimulatorError as exc:
                 if attempt == attempts:
@@ -228,17 +309,25 @@ class SimulatedEpisode:
             else:
                 elapsed = time.monotonic() - started
                 if elapsed >= 30:
-                    logger.warning("Slow LWM reply tool=%s elapsed=%.1fs attempt=%d/%d prompt_chars=%d",
-                                   tool, elapsed, attempt, attempts, prompt_chars)
+                    logger.warning(
+                        "Slow LWM reply tool=%s elapsed=%.1fs attempt=%d/%d prompt_chars=%d",
+                        tool,
+                        elapsed,
+                        attempt,
+                        attempts,
+                        prompt_chars,
+                    )
                 break
         try:
             if choice.get("finish_reason") != "stop":
                 raise ValueError(f"completion ended with {choice.get('finish_reason')}")
-            out = json.loads(choice["message"]["content"], object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+            out = json.loads(
+                choice["message"]["content"], object_pairs_hook=unique_fields, parse_constant=invalid_constant
+            )
             if not isinstance(out, dict) or out.keys() != {"changes", "response"}:
                 raise ValueError("expected response and changes")
             response = out["response"]
-            if response is not None and not isinstance(response, (dict, list)):
+            if response is not None and not isinstance(response, dict | list):
                 raise ValueError("invalid AppWorld response body")
             self.commit(projection, out["changes"])
         except (TypeError, KeyError, ValueError):

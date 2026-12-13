@@ -1,4 +1,19 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Build the frozen Simple Note single-step pilot from real AppWorld data."""
+
 import argparse
 import hashlib
 import json
@@ -43,10 +58,14 @@ def snapshot(data, task):
         active["answer"] = json.loads(active["answer"])
     with initial_db(data, task, "simple_note") as db:
         user = db.execute("SELECT id FROM users WHERE email=?", (email,)).fetchone()
-        notes = [dict(row) for row in db.execute(
-            "SELECT id AS note_id,title,content,tags,created_at,updated_at,pinned FROM notes "
-            "WHERE user_id=? ORDER BY id", (user["id"],)
-        )]
+        notes = [
+            dict(row)
+            for row in db.execute(
+                "SELECT id AS note_id,title,content,tags,created_at,updated_at,pinned FROM notes "
+                "WHERE user_id=? ORDER BY id",
+                (user["id"],),
+            )
+        ]
     for note in notes:
         note["tags"] = json.loads(note["tags"])
         for field in ("created_at", "updated_at"):
@@ -55,8 +74,11 @@ def snapshot(data, task):
             note["pinned"] = bool(note["pinned"])
     return {
         "task_time": spec["datetime"],
-        "supervisor": {"show_profile": dict(profile), "show_account_passwords": [dict(p) for p in passwords],
-                       "show_active_task": active},
+        "supervisor": {
+            "show_profile": dict(profile),
+            "show_account_passwords": [dict(p) for p in passwords],
+            "show_active_task": active,
+        },
         "simple_note": {"login_username": email, "notes": notes},
     }
 
@@ -80,8 +102,9 @@ def build(e4):
             calls = gold.setdefault(row["task_id"], [])
             if row["step"] != len(calls) + 1 or row["error"] is not None:
                 raise ValueError("Gold trajectory has a gap or a requester exception")
-            calls.append({"tool": row["app"] + "__" + row["api"], "arguments": row["arguments"],
-                          "response": row["response"]})
+            calls.append(
+                {"tool": row["app"] + "__" + row["api"], "arguments": row["arguments"], "response": row["response"]}
+            )
     if not gold:
         raise ValueError("No matching gold trajectories")
     episodes = [{"task": task, "source": "gold", "calls": calls} for task, calls in gold.items()]
@@ -99,30 +122,43 @@ def build(e4):
                 for call in turn["calls"]:
                     if call["harness_error"] or set(call["output"]) != {"response"}:
                         raise ValueError(f"{source}/{task}: invalid MCP observation")
-                    calls.append({"tool": call["tool"], "arguments": call["arguments"],
-                                  "response": call["output"]["response"]})
+                    calls.append(
+                        {"tool": call["tool"], "arguments": call["arguments"], "response": call["output"]["response"]}
+                    )
             if not calls or len(calls) != report["num_tool_calls"]:
                 raise ValueError(f"{source}/{task}: incomplete recording")
             episodes.append({"task": task, "source": source, "calls": calls})
     for episode in episodes:
         for call in episode["calls"]:
-            if call["tool"] not in tools or not isinstance(call["response"], (dict, list)):
+            if call["tool"] not in tools or not isinstance(call["response"], dict | list):
                 raise ValueError(f"Unsupported recorded call: {call['tool']}")
-    return {"version": 1, "tasks": tasks, "tools": tools, "response_schemas": response_schemas(data),
-            "episodes": episodes}
+    return {
+        "version": 1,
+        "tasks": tasks,
+        "tools": tools,
+        "response_schemas": response_schemas(data),
+        "episodes": episodes,
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--e4", type=Path, default=APPWORLD_DIR, help="Directory containing the recorded E4 pilot data, results and seeds")
+    parser.add_argument(
+        "--e4",
+        type=Path,
+        default=APPWORLD_DIR,
+        help="Directory containing the recorded E4 pilot data, results and seeds",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     data = build(args.e4)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as stream:
         json.dump(data, stream, ensure_ascii=False)
-    print(f"{len(data['tasks'])} tasks, {len(data['episodes'])} trajectories, "
-          f"{sum(len(ep['calls']) for ep in data['episodes'])} API calls -> {args.output}")
+    print(
+        f"{len(data['tasks'])} tasks, {len(data['episodes'])} trajectories, "
+        f"{sum(len(ep['calls']) for ep in data['episodes'])} API calls -> {args.output}"
+    )
 
 
 if __name__ == "__main__":

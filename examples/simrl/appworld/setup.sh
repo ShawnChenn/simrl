@@ -66,12 +66,24 @@ for bundle in src/appworld/.source/{apps,tests}.bundle generate/.source/{tasks,d
     fi
 done
 
-if [[ ! -x "$runtime/.venv/bin/python" ]]; then
-    uv venv --python "${APPWORLD_BASE_PYTHON:-3.12}" "$runtime/.venv"
-fi
 python="$runtime/.venv/bin/python"
-uv pip install --python "$python" -r "$here/requirements.lock.txt"
-uv pip install --python "$python" --no-deps --editable "$src"
+if [ "${VERL_USE_UV:-1}" != 0 ] && [ "${DEVICE:-gpu}" = gpu ]; then
+    if [[ ! -x "$python" ]]; then
+        uv venv --python "${APPWORLD_BASE_PYTHON:-3.12}" "$runtime/.venv"
+    fi
+    uv pip install --python "$python" -r "$here/requirements.lock.txt"
+    uv pip install --python "$python" --no-deps --editable "$src"
+else
+    if [[ ! -x "$python" ]]; then
+        base_python=${APPWORLD_BASE_PYTHON:-3.12}
+        [[ "$base_python" =~ ^[0-9]+(\.[0-9]+)?$ ]] && base_python="python$base_python"
+        "$base_python" -m venv "$runtime/.venv"
+    fi
+    # An existing worker environment may have been created without pip.
+    "$python" -m pip --version >/dev/null 2>&1 || "$python" -m ensurepip
+    "$python" -m pip install -r "$here/requirements.lock.txt"
+    "$python" -m pip install --no-deps --editable "$src"
+fi
 cli="$runtime/.venv/bin/appworld"
 "$cli" install --repo
 if [[ ! -e "$src/data" ]]; then

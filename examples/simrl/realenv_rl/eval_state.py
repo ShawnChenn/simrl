@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Score AgentWorld on native AppWorld train/dev state transitions and API responses."""
 
 import argparse
@@ -66,17 +80,21 @@ Each changed or inserted row value is the complete projected row, with exactly i
 listed fields. A deleted row value is null. Use {"changes": {}} for no change.
 Do not return the API response or SQL."""
 
-JOINT_SYSTEM = SYSTEM.replace(
-    'Return a single JSON object shaped as {"changes": {"table": {"row-key": {"field": "value"}}}}.',
-    'Return one JSON object with "response" and "changes". The response is the JSON value '
-    'returned to the caller by AppWorld, including an API error body when applicable. The changes field is shaped '
-    'as {"table": {"row-key": {"field": "value"}}}.',
-).replace(
-    'Use {"changes": {}} for no change.',
-    'Use an empty changes object for no change and still include response.',
-).replace(
-    "Do not return the API response or SQL.",
-    "Use response_context for pre-action lookup facts when supplied. Omit SQL and HTTP wrappers.",
+JOINT_SYSTEM = (
+    SYSTEM.replace(
+        'Return a single JSON object shaped as {"changes": {"table": {"row-key": {"field": "value"}}}}.',
+        'Return one JSON object with "response" and "changes". The response is the JSON value '
+        "returned to the caller by AppWorld, including an API error body when applicable. The changes field is shaped "
+        'as {"table": {"row-key": {"field": "value"}}}.',
+    )
+    .replace(
+        'Use {"changes": {}} for no change.',
+        "Use an empty changes object for no change and still include response.",
+    )
+    .replace(
+        "Do not return the API response or SQL.",
+        "Use response_context for pre-action lookup facts when supplied. Omit SQL and HTTP wrappers.",
+    )
 )
 
 
@@ -148,13 +166,18 @@ def build(args):
         if any(not ids for ids in tasks.values()):
             raise ValueError("The saved trace needs verified tasks from both selected cohorts")
     available = {split: len(ids) for split, ids in tasks.items()}
-    tasks = {split: ids[:args.limit_per_split] for split, ids in tasks.items()}
+    tasks = {split: ids[: args.limit_per_split] for split, ids in tasks.items()}
     args.output.mkdir(parents=True, exist_ok=True)
     config = {
-        "version": VERSION, "source": str(source) if source else "official train/dev task lists",
-        "appworld_data": str(args.appworld_data.resolve()), "tasks": tasks,
-        "seed": args.seed if archive is None else None, "max_state_chars": args.max_state_chars,
-        "cohort_sizes": cohort_sizes, "available_tasks": available, "recorded_gold_sha256": trace_sha,
+        "version": VERSION,
+        "source": str(source) if source else "official train/dev task lists",
+        "appworld_data": str(args.appworld_data.resolve()),
+        "tasks": tasks,
+        "seed": args.seed if archive is None else None,
+        "max_state_chars": args.max_state_chars,
+        "cohort_sizes": cohort_sizes,
+        "available_tasks": available,
+        "recorded_gold_sha256": trace_sha,
     }
     if args.with_responses:
         config["with_responses"] = True
@@ -162,8 +185,12 @@ def build(args):
     for split in tasks:
         (args.output / split).mkdir(exist_ok=True)
 
-    pending = [(split, task) for split, ids in tasks.items() for task in ids
-               if not (args.output / split / f"{task}.json").exists()]
+    pending = [
+        (split, task)
+        for split, ids in tasks.items()
+        for task in ids
+        if not (args.output / split / f"{task}.json").exists()
+    ]
 
     def store(split, task, episode):
         save_json(args.output / split / f"{task}.json", episode)
@@ -179,8 +206,12 @@ def build(args):
             with Worker(args.appworld_python.absolute(), root, args.output, "state-eval", args.timeout) as worker:
                 for split, task in pending:
                     episode = worker.request(
-                        "capture_state_transitions", task_id=task, seed=args.seed, experiment=f"state-eval/{task}",
-                        max_state_chars=args.max_state_chars, with_responses=args.with_responses,
+                        "capture_state_transitions",
+                        task_id=task,
+                        seed=args.seed,
+                        experiment=f"state-eval/{task}",
+                        max_state_chars=args.max_state_chars,
+                        with_responses=args.with_responses,
                     )
                     store(split, task, episode)
     _, coverage = dataset_index(args.output, config, None)
@@ -203,17 +234,21 @@ def dataset_index(path, config, limit):
             if episode["rows"] and (limit is None or totals["eligible"] < limit):
                 totals["planned_tasks"] += 1
             if config.get("with_responses"):
-                selected = episode["rows"] if limit is None else episode["rows"][:max(0, limit - totals["eligible"])]
+                selected = episode["rows"] if limit is None else episode["rows"][: max(0, limit - totals["eligible"])]
                 totals["response_planned"] += sum(row["response_skip_reason"] is None for row in selected)
             totals.update(
-                tasks=1, tasks_with_cases=bool(episode["rows"]), native_calls=episode["total_calls"],
-                eligible=len(episode["rows"]), state_changing=sum(bool(row["gold_changes"]) for row in episode["rows"]),
+                tasks=1,
+                tasks_with_cases=bool(episode["rows"]),
+                native_calls=episode["total_calls"],
+                eligible=len(episode["rows"]),
+                state_changing=sum(bool(row["gold_changes"]) for row in episode["rows"]),
             )
             exclusions.update(episode["excluded"])
         coverage[split] = {
             "cohort_tasks": config.get("cohort_sizes", {}).get(split, totals["tasks"]),
             "available_tasks": config.get("available_tasks", {}).get(split, totals["tasks"]),
-            **totals, "planned": min(totals["eligible"], limit) if limit else totals["eligible"],
+            **totals,
+            "planned": min(totals["eligible"], limit) if limit else totals["eligible"],
             "excluded": dict(exclusions),
         }
     return digest.hexdigest(), coverage
@@ -261,8 +296,11 @@ def parse_output(text, *, paired=False):
         if value.keys() and value.keys() <= expected:
             matches.append(value)
     if len(matches) != 1:
-        raise ValueError("Expected one JSON object with a response or changes field" if paired
-                         else "Expected one JSON object with a changes field")
+        raise ValueError(
+            "Expected one JSON object with a response or changes field"
+            if paired
+            else "Expected one JSON object with a changes field"
+        )
     return matches[0]
 
 
@@ -270,15 +308,29 @@ def parse_changes(text):
     return parse_output(text)["changes"]
 
 
-def make_messages(episode, row, initial_state=None, *, paired=False, contract=None,
-                  task_start_visibility=None, task_start_card=None, contract_variant="appworld-contract"):
+def make_messages(
+    episode,
+    row,
+    initial_state=None,
+    *,
+    paired=False,
+    contract=None,
+    task_start_visibility=None,
+    task_start_card=None,
+    contract_variant="appworld-contract",
+):
     app = row["app"]
     payload = {
-        "app": app, "task_time": episode["task_time"], "actor_id": row["actor_id"],
-        "schema": {name: {"key": table.keys.split(), "fields": table.fields.split()}
-                   for name, table in TABLES[app].items()},
-        "next_row_ids": row["next_ids"], "state_before": row["state_before"],
-        "action": row["action"], "action_context": row["action_context"],
+        "app": app,
+        "task_time": episode["task_time"],
+        "actor_id": row["actor_id"],
+        "schema": {
+            name: {"key": table.keys.split(), "fields": table.fields.split()} for name, table in TABLES[app].items()
+        },
+        "next_row_ids": row["next_ids"],
+        "state_before": row["state_before"],
+        "action": row["action"],
+        "action_context": row["action_context"],
         "tool": episode["tools"][row["action"]["name"]] if contract is None else contract,
     }
     system = JOINT_SYSTEM if paired else SYSTEM
@@ -297,13 +349,16 @@ def make_messages(episode, row, initial_state=None, *, paired=False, contract=No
             clock = datetime.fromisoformat(episode["task_time"])
             payload["task_time_sqlite"] = clock.strftime("%Y-%m-%d %H:%M:%S.%f")
         reference = {
-            "spotify__like_song": "song_id_exists", "phone__send_text_message": "phone_number_user_ids",
+            "spotify__like_song": "song_id_exists",
+            "phone__send_text_message": "phone_number_user_ids",
         }.get(api)
         has_reference = reference is None or reference in row["action_context"]
         if api == "file_system__move_file":
             paths = payload["current_lookups"].get("file_paths", {})
-            has_reference = (bool(row["action_context"].get("home_directory_path"))
-                             and {"source_file_path", "destination_file_path"} <= paths.keys())
+            has_reference = (
+                bool(row["action_context"].get("home_directory_path"))
+                and {"source_file_path", "destination_file_path"} <= paths.keys()
+            )
         if api in ADDRESSED_WRITE_TABLES and writes is not None and has_reference:
             system += ADDRESSED_STATE_GUIDANCE
             # The lookups supply all addressed current rows, including read-only
@@ -316,7 +371,8 @@ def make_messages(episode, row, initial_state=None, *, paired=False, contract=No
             target = external_like_id(row)
             if target is not None and task_start_visibility is not None:
                 payload["initial_state"]["external_transaction"] = {
-                    "transaction_id": target, "visibility_at_task_start": task_start_visibility,
+                    "transaction_id": target,
+                    "visibility_at_task_start": task_start_visibility,
                 }
             if task_start_card is not None and funding_card_id(row["action"]) == task_start_card["payment_card_id"]:
                 payload["initial_state"]["funding_card"] = task_start_card
@@ -356,11 +412,14 @@ def output_schema(app, paired):
     tables = {}
     for table, columns in (fields(app) if app is not None else {}).items():
         record = {
-            "type": "object", "properties": {column: {} for column in columns},
-            "required": columns, "additionalProperties": False,
+            "type": "object",
+            "properties": {column: {} for column in columns},
+            "required": columns,
+            "additionalProperties": False,
         }
         tables[table] = {
-            "type": "object", "additionalProperties": {"anyOf": [record, {"type": "null"}]},
+            "type": "object",
+            "additionalProperties": {"anyOf": [record, {"type": "null"}]},
         }
     properties = {"changes": {"type": "object", "properties": tables, "additionalProperties": False}}
     if paired:
@@ -394,8 +453,17 @@ def generation_options(args):
     return options
 
 
-def predict(row, *, split, episode, args, task_initial_states=None, contracts=None,
-            external_transactions=None, funding_cards=None):
+def predict(
+    row,
+    *,
+    split,
+    episode,
+    args,
+    task_initial_states=None,
+    contracts=None,
+    external_transactions=None,
+    funding_cards=None,
+):
     initial_state = None
     if task_initial_states is not None:
         initial_state = task_initial_states[row["app"], row["actor_id"]]
@@ -413,24 +481,44 @@ def predict(row, *, split, episode, args, task_initial_states=None, contracts=No
         options["response_format"] = response_format(row["app"], paired)
     try:
         choice = complete_chat(
-            args.url.rstrip("/") + "/chat/completions", args.model,
-            make_messages(episode, row, initial_state, paired=paired, contract=contract,
-                          task_start_visibility=visibility, task_start_card=card,
-                          contract_variant=getattr(args, "prompt", "appworld-contract")),
-            args.timeout, args.max_tokens, os.environ.get("LWM_API_KEY", "EMPTY"), **options,
+            args.url.rstrip("/") + "/chat/completions",
+            args.model,
+            make_messages(
+                episode,
+                row,
+                initial_state,
+                paired=paired,
+                contract=contract,
+                task_start_visibility=visibility,
+                task_start_card=card,
+                contract_variant=getattr(args, "prompt", "appworld-contract"),
+            ),
+            args.timeout,
+            args.max_tokens,
+            os.environ.get("LWM_API_KEY", "EMPTY"),
+            **options,
         )
     except SimulatorError as exc:
         raise SimulatorError(f"{identifier} ({api}) failed with {exc}") from exc
     record = {
-        "case_id": identifier, "split": split, "task_id": episode["task_id"],
-        "step": row["step"], "app": row["app"], "api": api,
-        "state_changed": bool(row["gold_changes"]), "gold_changes": row["gold_changes"],
-        "raw_message": choice["message"], "finish_reason": choice.get("finish_reason"),
+        "case_id": identifier,
+        "split": split,
+        "task_id": episode["task_id"],
+        "step": row["step"],
+        "app": row["app"],
+        "api": api,
+        "state_changed": bool(row["gold_changes"]),
+        "gold_changes": row["gold_changes"],
+        "raw_message": choice["message"],
+        "finish_reason": choice.get("finish_reason"),
     }
     if joint:
-        record.update(call_type=row["call_type"], native_status=row["native_status"],
-                      response_skip_reason=row["response_skip_reason"],
-                      response_correct=False if score_response else None)
+        record.update(
+            call_type=row["call_type"],
+            native_status=row["native_status"],
+            response_skip_reason=row["response_skip_reason"],
+            response_correct=False if score_response else None,
+        )
     if score_response:
         record["gold_response"] = row["gold_response"]
     schema = fields(row["app"])
@@ -454,7 +542,9 @@ def predict(row, *, split, episode, args, task_initial_states=None, contracts=No
 def metrics(rows):
     n, correct = len(rows), sum(row["correct"] for row in rows)
     return {
-        "total": n, "correct": correct, "exact_match": correct / n if n else None,
+        "total": n,
+        "correct": correct,
+        "exact_match": correct / n if n else None,
         "invalid_outputs": sum(row["status"] == "invalid_output" for row in rows),
         "no_change_baseline": sum(not row["state_changed"] for row in rows) / n if n else None,
     }
@@ -471,9 +561,9 @@ def paired_metrics(rows):
         "response": score(sum(row["response_correct"] for row in paired)),
         "paired_state": score(sum(row["correct"] for row in paired)),
         "joint": score(sum(row["response_correct"] and row["correct"] for row in paired)),
-        "response_excluded": dict(Counter(
-            row["response_skip_reason"] for row in rows if row["response_skip_reason"] is not None
-        )),
+        "response_excluded": dict(
+            Counter(row["response_skip_reason"] for row in rows if row["response_skip_reason"] is not None)
+        ),
     }
 
 
@@ -490,9 +580,9 @@ def summary(predictions, coverage, *, joint=False):
             "complete": len(rows) == coverage[split]["planned"],
             **metrics(rows),
             "state_changing": metrics([row for row in rows if row["state_changed"]]),
-            "application_state_changing": metrics([
-                row for row in rows if row["state_changed"] and row["app"] != "supervisor"
-            ]),
+            "application_state_changing": metrics(
+                [row for row in rows if row["state_changed"] and row["app"] != "supervisor"]
+            ),
             "unchanged": metrics([row for row in rows if not row["state_changed"]]),
             "per_app": {app: metrics(group) for app, group in sorted(by_app.items())},
             "task_macro_exact_match": (
@@ -534,9 +624,14 @@ def infer_dataset(args, dataset):
     if any(not content["planned"] for content in coverage.values()):
         raise ValueError("Train and dev both need at least one eligible transition")
     config = {
-        "version": VERSION, "data_sha256": signature, "prompt_sha256": hashlib.sha256(SYSTEM.encode()).hexdigest(),
-        "url": args.url, "model": args.model, "temperature": 0,
-        "max_tokens": args.max_tokens, "limit_per_split": args.limit_per_split,
+        "version": VERSION,
+        "data_sha256": signature,
+        "prompt_sha256": hashlib.sha256(SYSTEM.encode()).hexdigest(),
+        "url": args.url,
+        "model": args.model,
+        "temperature": 0,
+        "max_tokens": args.max_tokens,
+        "limit_per_split": args.limit_per_split,
     }
     if joint:
         config.update(target="both", joint_prompt_sha256=hashlib.sha256(JOINT_SYSTEM.encode()).hexdigest())
@@ -554,10 +649,17 @@ def infer_dataset(args, dataset):
         with tqdm(
             episodes(dataset, manifest, args.limit_per_split),
             total=sum(item["planned_tasks"] for item in coverage.values()),
-            desc="AppWorld task-start states", unit="task", dynamic_ncols=True,
+            desc="AppWorld task-start states",
+            unit="task",
+            dynamic_ncols=True,
         ) as tasks:
-            initial = initial_states(data, tasks, on_progress=tasks.set_postfix_str,
-                                     external_transactions=external_transactions, funding_cards=funding_cards)
+            initial = initial_states(
+                data,
+                tasks,
+                on_progress=tasks.set_postfix_str,
+                external_transactions=external_transactions,
+                funding_cards=funding_cards,
+            )
         snapshot_rows = [
             [task_id, app, actor, state]
             for task_id, accounts in sorted(initial.items())
@@ -573,8 +675,10 @@ def infer_dataset(args, dataset):
             prompt_source = {
                 "system": SYSTEM + CONTRACT_GUIDANCE,
                 "joint_system": JOINT_SYSTEM + CONTRACT_GUIDANCE + response_guidance,
-                "addressed_state_guidance": ADDRESSED_STATE_GUIDANCE, "empty_patch_guidance": EMPTY_PATCH_GUIDANCE,
-                "app_rules": APP_RULES, "tools": contracts,
+                "addressed_state_guidance": ADDRESSED_STATE_GUIDANCE,
+                "empty_patch_guidance": EMPTY_PATCH_GUIDANCE,
+                "app_rules": APP_RULES,
+                "tools": contracts,
             }
             if args.prompt in V5_CONTRACT_PROMPTS:
                 prompt_source["v5_refinements"] = {
@@ -583,7 +687,9 @@ def infer_dataset(args, dataset):
                 }
             if args.prompt == ARCHIVE_PATH_PROMPT and joint:
                 prompt_source["archive_response_guidance"] = ARCHIVE_RESPONSE_GUIDANCE
-            config["task_start_visibility_sha256"] = hashlib.sha256(canonical(external_transactions).encode()).hexdigest()
+            config["task_start_visibility_sha256"] = hashlib.sha256(
+                canonical(external_transactions).encode()
+            ).hexdigest()
             config["task_start_funding_cards_sha256"] = hashlib.sha256(canonical(funding_cards).encode()).hexdigest()
         config.update(
             prompt_variant=args.prompt,
@@ -617,12 +723,18 @@ def infer_dataset(args, dataset):
                 correct["joint"] += int(record["correct"])
 
     def scores():
-        groups = ("dev app changes", "state EM", "response", "joint") if joint else (
-            "dev app changes", "state EM", "train", "dev",
+        groups = (
+            ("dev app changes", "state EM", "response", "joint")
+            if joint
+            else (
+                "dev app changes",
+                "state EM",
+                "train",
+                "dev",
+            )
         )
         return " | ".join(
-            f"{group} {correct[group] / total[group]:.1%}" if total[group] else f"{group} —"
-            for group in groups
+            f"{group} {correct[group] / total[group]:.1%}" if total[group] else f"{group} —" for group in groups
         )
 
     for record in predictions:
@@ -632,8 +744,12 @@ def infer_dataset(args, dataset):
             path.open("a", encoding="utf-8", buffering=1) as stream,
             ThreadPoolExecutor(args.workers) as pool,
             tqdm(
-                total=planned, initial=len(predictions), desc="AgentWorld inference", unit="case",
-                dynamic_ncols=True, postfix=scores(),
+                total=planned,
+                initial=len(predictions),
+                desc="AgentWorld inference",
+                unit="case",
+                dynamic_ncols=True,
+                postfix=scores(),
             ) as progress,
         ):
             for split, episode, rows in episodes(dataset, manifest, args.limit_per_split):
@@ -641,10 +757,16 @@ def infer_dataset(args, dataset):
                 if not pending:
                     continue
                 task_initial = None if initial is None else initial[episode["task_id"]]
-                run_case = partial(predict, split=split, episode=episode, args=args,
-                                   task_initial_states=task_initial, contracts=contracts,
-                                   external_transactions=(external_transactions or {}).get(episode["task_id"]),
-                                   funding_cards=(funding_cards or {}).get(episode["task_id"]))
+                run_case = partial(
+                    predict,
+                    split=split,
+                    episode=episode,
+                    args=args,
+                    task_initial_states=task_initial,
+                    contracts=contracts,
+                    external_transactions=(external_transactions or {}).get(episode["task_id"]),
+                    funding_cards=(funding_cards or {}).get(episode["task_id"]),
+                )
                 futures = [pool.submit(run_case, row) for row in pending]
                 first_error = None
                 for future in as_completed(futures):
@@ -680,7 +802,9 @@ def main():
     collect.add_argument("--task-parquet-dir", type=Path, default=DEFAULT_TASKS)
     collect.add_argument("--official-splits", action="store_true", help="Use all official train/dev tasks")
     collect.add_argument("--recorded-gold", type=Path, help="Build from verified saved AppWorld traces")
-    collect.add_argument("--with-responses", action="store_true", help="Capture native response bodies and API outcomes")
+    collect.add_argument(
+        "--with-responses", action="store_true", help="Capture native response bodies and API outcomes"
+    )
     collect.add_argument("--appworld-data", type=Path, default=DEFAULT_DATA)
     collect.add_argument("--appworld-python", type=Path, default=APPWORLD_PYTHON)
     collect.add_argument("--seed", type=int, default=42)
@@ -688,36 +812,57 @@ def main():
     collect.add_argument("--timeout", type=float, default=300, help="Native capture timeout per task in seconds")
     collect.set_defaults(run=build)
     evaluate = sub.add_parser("infer", help="Predict and score state transitions and responses over vLLM")
-    evaluate.add_argument("--data", type=Path, required=True, help="Gold dataset directory or AppWorld fidelity .bundle")
-    evaluate.add_argument("--appworld-data", type=Path, help="Local AppWorld data directory for task snapshots and API docs")
+    evaluate.add_argument(
+        "--data", type=Path, required=True, help="Gold dataset directory or AppWorld fidelity .bundle"
+    )
+    evaluate.add_argument(
+        "--appworld-data", type=Path, help="Local AppWorld data directory for task snapshots and API docs"
+    )
     evaluate.add_argument("--url", default="http://127.0.0.1:8000/v1")
     evaluate.add_argument("--model", default=DEFAULT_MODEL)
     evaluate.add_argument("--timeout", type=float, default=300)
     evaluate.add_argument("--max-tokens", type=int, default=8192)
     evaluate.add_argument("--workers", type=int, default=4)
-    evaluate.add_argument("--target", choices=("state", "both"), default="state",
-                          help="Score state deltas alone or also score observable API response bodies")
-    evaluate.add_argument("--prompt", choices=("baseline", "appworld", *CONTRACT_PROMPTS), default="baseline",
-                          help="Choose the AppWorld context and contract version. The v5 archive-path variant adds "
-                               "the native absolute path rule for successful compression responses.")
-    evaluate.add_argument("--response-messages", action="store_true",
-                          help="Add static native success and error message candidates to the joint contract prompt")
-    evaluate.add_argument("--constrained-json", action="store_true",
-                          help="Request vLLM JSON Schema decoding for the final answer")
+    evaluate.add_argument(
+        "--target",
+        choices=("state", "both"),
+        default="state",
+        help="Score state deltas alone or also score observable API response bodies",
+    )
+    evaluate.add_argument(
+        "--prompt",
+        choices=("baseline", "appworld", *CONTRACT_PROMPTS),
+        default="baseline",
+        help="Choose the AppWorld context and contract version. The v5 archive-path variant adds "
+        "the native absolute path rule for successful compression responses.",
+    )
+    evaluate.add_argument(
+        "--response-messages",
+        action="store_true",
+        help="Add static native success and error message candidates to the joint contract prompt",
+    )
+    evaluate.add_argument(
+        "--constrained-json", action="store_true", help="Request vLLM JSON Schema decoding for the final answer"
+    )
     thinking = evaluate.add_mutually_exclusive_group()
-    thinking.add_argument("--thinking-budget", type=int,
-                          help="Maximum reasoning tokens per request with vLLM --reasoning-config")
-    thinking.add_argument("--no-thinking", action="store_true",
-                          help="Disable thinking through the Qwen chat template")
-    evaluate.add_argument("--presence-penalty", type=float,
-                          help="Override the vLLM presence penalty (defaults to the server setting)")
+    thinking.add_argument(
+        "--thinking-budget", type=int, help="Maximum reasoning tokens per request with vLLM --reasoning-config"
+    )
+    thinking.add_argument("--no-thinking", action="store_true", help="Disable thinking through the Qwen chat template")
+    evaluate.add_argument(
+        "--presence-penalty", type=float, help="Override the vLLM presence penalty (defaults to the server setting)"
+    )
     evaluate.set_defaults(run=infer)
     for command in (collect, evaluate):
         command.add_argument("--output", type=Path, required=True, help="Experiment directory, reused only on resume")
         command.add_argument("--limit-per-split", type=int, help="Limit tasks for build or transitions for infer")
     args = parser.parse_args()
-    numeric_limits = [args.timeout, getattr(args, "workers", 1), getattr(args, "max_tokens", 1),
-                      getattr(args, "max_state_chars", 1)]
+    numeric_limits = [
+        args.timeout,
+        getattr(args, "workers", 1),
+        getattr(args, "max_tokens", 1),
+        getattr(args, "max_state_chars", 1),
+    ]
     if any(not math.isfinite(value) or value <= 0 for value in numeric_limits):
         parser.error("Limits and timeout must be positive and finite")
     if args.limit_per_split is not None and args.limit_per_split <= 0:

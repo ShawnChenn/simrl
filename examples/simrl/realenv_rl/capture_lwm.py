@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Capture initial state for the AppWorld Simple Note pilot from the train split."""
 
 import argparse
@@ -62,14 +76,15 @@ def main():
             raise ValueError("No Simple Note training tasks found")
         for index, task_id in enumerate(selected):
             snapshot = worker.request(
-                "capture_simple_note", task_id=task_id, experiment=f"capture/task-{index}",
-                seed=args.seed, max_notes=args.max_notes,
+                "capture_simple_note",
+                task_id=task_id,
+                experiment=f"capture/task-{index}",
+                seed=args.seed,
+                max_notes=args.max_notes,
             )
             if len(json.dumps(snapshot["initial_state"], ensure_ascii=False)) > args.max_state_chars:
                 raise ValueError(f"{task_id}: initial state exceeds --max-state-chars")
-            snapshot["response_schemas"] = {
-                name: value for name, value in schemas.items() if name in snapshot["tools"]
-            }
+            snapshot["response_schemas"] = {name: value for name, value in schemas.items() if name in snapshot["tools"]}
             payload["tasks"][task_id] = snapshot
             print(f"Captured {task_id}", flush=True)
     path = args.output / "snapshots.json"

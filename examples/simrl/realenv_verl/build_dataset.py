@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Write a verl parquet whose rows are AppWorld tasks rather than text prompts.
 
 The real prompt is built inside the agent loop from the environment's own task description, so
@@ -30,7 +44,10 @@ def list_tasks(python: Path, split: str, difficulty, data: Path) -> list[str]:
     with TemporaryDirectory() as tmp:
         (Path(tmp) / "data").symlink_to(data.resolve(), target_is_directory=True)
         done = subprocess.run(
-            [str(python.absolute()), "-c", code], capture_output=True, text=True, cwd=tmp,
+            [str(python.absolute()), "-c", code],
+            capture_output=True,
+            text=True,
+            cwd=tmp,
             env={"APPWORLD_ROOT": tmp, "PYTHONPATH": str(APPWORLD_DIR), "PATH": "/usr/bin:/bin"},
         )
     if done.returncode != 0:
@@ -94,8 +111,11 @@ def main():
     cli.add_argument("--val-split", default="dev", choices=["dev", "test_normal", "test_challenge"])
     cli.add_argument("--val-limit", type=int, default=32, help="Keep validation cheap; 0 uses all")
     cli.add_argument("--seed", type=int, default=42)
-    cli.add_argument("--pass-at-one", choices=["test_normal", "test_challenge", "both"],
-                     help="Build evaluation data from the existing training and validation files plus this test split")
+    cli.add_argument(
+        "--pass-at-one",
+        choices=["test_normal", "test_challenge", "both"],
+        help="Build evaluation data from the existing training and validation files plus this test split",
+    )
     args = cli.parse_args()
     if args.pass_at_one:
         write_pass_at_one(args)

@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """AppWorld simulator driven by a frozen Qwen-AgentWorld service."""
 
 import hashlib
@@ -56,13 +70,16 @@ def http_error_detail(error, api_key):
 
 def complete_chat(url, model, messages, timeout, max_tokens, api_key, **generation):
     request = Request(
-        url, json.dumps({
-            "model": model,
-            "messages": messages,
-            "temperature": 0,
-            "max_tokens": max_tokens,
-            **generation,
-        }).encode(),
+        url,
+        json.dumps(
+            {
+                "model": model,
+                "messages": messages,
+                "temperature": 0,
+                "max_tokens": max_tokens,
+                **generation,
+            }
+        ).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
     )
     try:
@@ -78,7 +95,7 @@ def complete_chat(url, model, messages, timeout, max_tokens, api_key, **generati
         raise error(f"LWM returned HTTP {exc.code}{suffix}") from exc
     except (OSError, HTTPException) as exc:
         cause = exc.reason if isinstance(exc, URLError) else exc
-        transient = isinstance(cause, (TimeoutError, ConnectionError, IncompleteRead))
+        transient = isinstance(cause, TimeoutError | ConnectionError | IncompleteRead)
         error = TransientSimulatorError if transient else SimulatorError
         raise error(f"LWM request failed: {cause} ({type(cause).__name__}, socket timeout {timeout:g}s)") from exc
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -88,16 +105,14 @@ def complete_chat(url, model, messages, timeout, max_tokens, api_key, **generati
 def load_snapshots(path):
     raw = path.read_bytes()
     value = json.loads(raw)
-    if (not isinstance(value, dict) or value.get("version") != 1
-            or type(value.get("seed")) is not int):
+    if not isinstance(value, dict) or value.get("version") != 1 or type(value.get("seed")) is not int:
         raise ValueError("Expected a version 1 LWM snapshot file with an integer seed")
     tasks = value.get("tasks")
     if not isinstance(tasks, dict) or not tasks:
         raise ValueError("Snapshot file contains no tasks")
     for task_id, task in tasks.items():
         if not isinstance(task, dict) or any(
-            not isinstance(task.get(key), dict)
-            for key in ("context", "tools", "initial_state", "response_schemas")
+            not isinstance(task.get(key), dict) for key in ("context", "tools", "initial_state", "response_schemas")
         ):
             raise ValueError(f"{task_id}: incomplete LWM snapshot")
         if not task["tools"] or not task["initial_state"] or not task["context"].get("instruction"):
@@ -123,7 +138,7 @@ def parse_observation(text):
         result = json.loads(payload, parse_constant=_invalid_constant)
     except ValueError as exc:
         raise ObservationError("LWM observation is not valid JSON") from exc
-    if not isinstance(result, (dict, list)):
+    if not isinstance(result, dict | list):
         raise ObservationError("Expected an AppWorld response object or list")
     return result
 
@@ -136,7 +151,8 @@ class AppWorldLWM:
         self.url = url.rstrip("/") + "/chat/completions"
         self.model, self.timeout, self.max_tokens, self.api_key = model, timeout, max_tokens, api_key
         self.template = prompt.replace(
-            "{tool_definitions}", "The current AppWorld tool schema accompanies each action.",
+            "{tool_definitions}",
+            "The current AppWorld tool schema accompanies each action.",
         ).replace("{demonstrations}", "")
         self.task = None
         self.history = []
@@ -186,8 +202,12 @@ class AppWorldLWM:
 
     def predict(self, current):
         choice = complete_chat(
-            self.url, self.model, [{"role": "system", "content": self.system}, *self.history, current],
-            self.timeout, self.max_tokens, self.api_key,
+            self.url,
+            self.model,
+            [{"role": "system", "content": self.system}, *self.history, current],
+            self.timeout,
+            self.max_tokens,
+            self.api_key,
         )
         if choice.get("finish_reason") == "length":
             raise ObservationError("LWM exhausted its token budget")
@@ -196,10 +216,12 @@ class AppWorldLWM:
         return parse_observation(choice["message"]["content"])
 
     def record(self, current, observation):
-        self.history.extend([
-            current,
-            {"role": "assistant", "content": "**Environment Observation:**\n" + json_text(observation)},
-        ])
+        self.history.extend(
+            [
+                current,
+                {"role": "assistant", "content": "**Environment Observation:**\n" + json_text(observation)},
+            ]
+        )
 
     def close(self):
         self.task = None
@@ -217,20 +239,35 @@ def run_lwm(args, runtime, policy_type):
     snapshots, fingerprint = load_snapshots(args.lwm_snapshots)
     if args.seed != snapshots["seed"]:
         raise ValueError("--seed must match the snapshot file's seed")
-    tasks = list(snapshots["tasks"])[:args.task_limit]
+    tasks = list(snapshots["tasks"])[: args.task_limit]
     template = args.lwm_prompt.read_text()
     simulator = AppWorldLWM(
-        snapshots["tasks"], snapshots["seed"], args.lwm_url, args.lwm_model,
-        template, args.lwm_timeout, args.lwm_max_tokens,
+        snapshots["tasks"],
+        snapshots["seed"],
+        args.lwm_url,
+        args.lwm_model,
+        template,
+        args.lwm_timeout,
+        args.lwm_max_tokens,
         os.environ.get("LWM_API_KEY", "EMPTY"),
     )
     if runtime.rank == 0:
         args.output.mkdir(parents=True, exist_ok=False)
-        (args.output / "config.json").write_text(json.dumps({
-            **vars(args), "world_size": runtime.size, "task_ids": tasks,
-            "snapshots_sha256": fingerprint, "policy_updates": 0,
-            "prompt_sha256": hashlib.sha256(template.encode()).hexdigest(),
-        }, default=str, indent=2) + "\n")
+        (args.output / "config.json").write_text(
+            json.dumps(
+                {
+                    **vars(args),
+                    "world_size": runtime.size,
+                    "task_ids": tasks,
+                    "snapshots_sha256": fingerprint,
+                    "policy_updates": 0,
+                    "prompt_sha256": hashlib.sha256(template.encode()).hexdigest(),
+                },
+                default=str,
+                indent=2,
+            )
+            + "\n"
+        )
     runtime.barrier()
 
     rng = random.Random(args.seed)
@@ -244,19 +281,38 @@ def run_lwm(args, runtime, policy_type):
             for index in range(local_size):
                 sample = runtime.rank * local_size + index
                 episode = collect(
-                    simulator, policy, task, f"step-{step}-sample-{sample}", args.seed,
-                    args, score=False, record=True,
+                    simulator,
+                    policy,
+                    task,
+                    f"step-{step}-sample-{sample}",
+                    args.seed,
+                    args,
+                    score=False,
+                    record=True,
                 )
                 stats = {**episode.stats(), "actions": len(episode.trace)}
-                traces.write(json.dumps({
-                    **stats, "task": task, "step": step, "sample": sample,
-                    "seed": args.seed, "trace": episode.trace,
-                }) + "\n")
+                traces.write(
+                    json.dumps(
+                        {
+                            **stats,
+                            "task": task,
+                            "step": step,
+                            "sample": sample,
+                            "seed": args.seed,
+                            "trace": episode.trace,
+                        }
+                    )
+                    + "\n"
+                )
                 local_stats.append(stats)
             gathered = runtime.gather(local_stats)
             if runtime.rank == 0:
-                row = {"step": step, "task": task, "updates": 0,
-                       "episodes": [entry for rank in gathered for entry in rank]}
+                row = {
+                    "step": step,
+                    "task": task,
+                    "updates": 0,
+                    "episodes": [entry for rank in gathered for entry in rank],
+                }
                 with (args.output / "metrics.jsonl").open("a") as metrics:
                     metrics.write(json.dumps(row) + "\n")
                 print(json.dumps(row), flush=True)

@@ -1,7 +1,20 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Response eligibility and pre-action context for the AppWorld joint evaluation."""
 
 from datetime import datetime
-
 
 RESPONSE_APIS = {
     "file_system__create_file",
@@ -39,12 +52,14 @@ def response_context(connection, actor, action, before, context):
             path = "/" + path
         path = path.rstrip("/")
         row = connection.execute(
-            "SELECT id, created_at, updated_at FROM files WHERE user_id = ? AND path = ?", (actor, path),
+            "SELECT id, created_at, updated_at FROM files WHERE user_id = ? AND path = ?",
+            (actor, path),
         ).fetchone()
         metadata = None
         if row is not None:
             metadata = {
-                "id": row[0], "created_at": datetime.fromisoformat(row[1]).isoformat(),
+                "id": row[0],
+                "created_at": datetime.fromisoformat(row[1]).isoformat(),
                 "updated_at": datetime.fromisoformat(row[2]).isoformat(),
             }
         return {"resolved_path": path, "file_metadata": metadata}, None

@@ -12,7 +12,7 @@ cd simrl
 ## 准备运行环境
 
 1. 在目标机器准备支持 CUDA 的 verl/vLLM 训练环境和模型权重。本次实验的训练环境使用 Python 3.12、PyTorch 2.10.0、vLLM 0.19.1、Transformers 5.10.1、Ray 2.56.1 和 tensordict 0.10.0。复用已有镜像时，将这个工作树安装进对应环境。训练默认使用 SwanLab，也可以用 `LOGGER='["console"]'` 只写控制台。
-2. 安装 AppWorld worker。安装脚本用 Git、curl 和 uv 获取固定版本的官方 AppWorld 源码、Python 依赖和数据。它把运行时放在用户数据目录，仓库可以克隆到任意路径。如果目标机器已经有同版本的 AppWorld，可以直接设置 `APPWORLD_PYTHON` 和 `APPWORLD_DATA`，跳过安装脚本。
+2. 安装 AppWorld worker。安装脚本用 Git 和 curl 获取固定版本的 AppWorld 源码和数据。GPU 环境默认用 uv 安装依赖。设置 `VERL_USE_UV=0` 或使用非 GPU 设备时，脚本改用 Python 3.12 的 venv 和 pip，可通过 `APPWORLD_BASE_PYTHON` 指定解释器路径。它把运行时放在用户数据目录，仓库可以克隆到任意路径。如果目标机器已经有同版本的 AppWorld，可以直接设置 `APPWORLD_PYTHON` 和 `APPWORLD_DATA`，跳过安装脚本。
 
 ```bash
 # 已激活与目标 GPU 匹配的训练环境
@@ -71,7 +71,7 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 bash examples/simrl/vllm_host_qwenAgentWorld.sh /�
 export LWM_THINKING_BUDGET=512
 bash run_dapo_appworld_simrl.sh
 SIMRL_REWARD_SOURCE=replay bash run_dapo_appworld_simrl.sh
-bash examples/controlled_simrl/train.sh
+bash examples/controlled_simrl/run_qwen3_5_9b_fsdp.sh
 ```
 
 如果模型目录是仓库同级的 `Qwen-AgentWorld-35B-A3B`，可省略路径参数。调度器已分配好四张可见 GPU 时，可省略 `CUDA_VISIBLE_DEVICES=0,1,2,3`。host 脚本会使用当前环境中的 vLLM，并为安装在该环境中的 CUDA Toolkit 配置编译路径。

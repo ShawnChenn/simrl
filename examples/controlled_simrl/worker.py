@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """AppWorld JSON-lines worker for the controlled DAPO agent loop."""
 
 import contextlib
@@ -6,9 +20,8 @@ import os
 import sys
 import traceback
 
-from realenv_rl.aw_worker import Environment
-
 from controlled_episode import ControlledEpisode, load_profile
+from realenv_rl.aw_worker import Environment
 
 
 class ControlledEnvironment(Environment):
@@ -31,8 +44,11 @@ class ControlledEnvironment(Environment):
             score["control_applied"] = bool(self.simulation.control_history)
             # Include groups that DAPO will discard. Keep stdout reserved for the RPC.
             stats = {
-                "step": self.global_step, "task_id": self.world.task_id, "tool_calls": self.simulation.turn,
-                "gate_rejected": evaluator_success and not score["success"], **score,
+                "step": self.global_step,
+                "task_id": self.world.task_id,
+                "tool_calls": self.simulation.turn,
+                "gate_rejected": evaluator_success and not score["success"],
+                **score,
             }
             print("controlled_rollout", json.dumps(stats), file=sys.stderr, flush=True)
         return score

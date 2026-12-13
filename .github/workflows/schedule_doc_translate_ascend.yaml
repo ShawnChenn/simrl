@@ -78,9 +78,9 @@ concurrency:
 
 jobs:
   translate:
+    # Only upstream runs weekly. Other repositories can dispatch manually with their own secrets.
+    if: github.repository == 'verl-project/verl' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # Runs directly in the upstream verl source repo — no enablement variable
-    # needed. The fork private repo is identified by the FORK_REPO variable.
     permissions:
       contents: write
       pull-requests: write
@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$FORK_REPO" ]; then
-            echo "::error::FORK_REPO variable is required (fork private repo, e.g. my-org/verl-translation-fork)"
+            echo "::error::FORK_REPO secret is required (fork private repo, e.g. my-org/verl-translation-fork)"
             exit 1
           fi
           if [ -z "$PAT_TOKEN" ]; then

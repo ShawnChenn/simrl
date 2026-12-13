@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Synchronous Transformers rollout and FSDP2 full-parameter updates."""
 
 import math
@@ -58,8 +72,10 @@ class Policy:
             training = not args.evaluate
         # Keep FP32 master parameters for small full-parameter RL updates.
         self.model = AutoModelForImageTextToText.from_pretrained(
-            args.policy, dtype=torch.float32 if training else torch.bfloat16,
-            local_files_only=True, attn_implementation="sdpa",
+            args.policy,
+            dtype=torch.float32 if training else torch.bfloat16,
+            local_files_only=True,
+            attn_implementation="sdpa",
         )
         if self.model.config.model_type != "qwen3_5":
             raise ValueError("Expected the local Qwen3.5-9B checkpoint")
@@ -80,9 +96,14 @@ class Policy:
             raise RuntimeError("The tokenizer has no Qwen <|im_end|> token")
         self.dummy = self.prompt([{"role": "user", "content": "Reply with one JSON object."}])
         self.generation = GenerationConfig(
-            do_sample=True, temperature=1.0, top_k=0, top_p=1.0,
-            eos_token_id=self.stop, pad_token_id=self.stop,
-            max_new_tokens=args.max_new_tokens, use_cache=True,
+            do_sample=True,
+            temperature=1.0,
+            top_k=0,
+            top_p=1.0,
+            eos_token_id=self.stop,
+            pad_token_id=self.stop,
+            max_new_tokens=args.max_new_tokens,
+            use_cache=True,
         )
 
     def _shard(self):
@@ -103,7 +124,10 @@ class Policy:
 
     def prompt(self, messages):
         return self.tokenizer.apply_chat_template(
-            messages, tokenize=True, add_generation_prompt=True, enable_thinking=self.args.thinking,
+            messages,
+            tokenize=True,
+            add_generation_prompt=True,
+            enable_thinking=self.args.thinking,
             return_dict=True,
         )["input_ids"]
 
@@ -119,15 +143,18 @@ class Policy:
             config = self.generation.to_dict()
             config["max_new_tokens"] = 1
             from transformers import GenerationConfig
+
             config = GenerationConfig(**config)
         with torch.no_grad(), self._precision():
             result = self.model.generate(
-                input_ids=ids, attention_mask=torch.ones_like(ids),
-                generation_config=config, synced_gpus=self.runtime.size > 1,
+                input_ids=ids,
+                attention_mask=torch.ones_like(ids),
+                generation_config=config,
+                synced_gpus=self.runtime.size > 1,
             )
         if prompt is None:
             return None, "", False
-        output = result[0, ids.shape[1]:].tolist()
+        output = result[0, ids.shape[1] :].tolist()
         stopped = bool(output and output[-1] == self.stop)
         text = self.tokenizer.decode(output[:-1] if stopped else output, skip_special_tokens=False)
         return Turn(prompt, output), text, stopped
@@ -135,11 +162,14 @@ class Policy:
     def _logprob_sum(self, turn):
         outputs = torch.tensor(turn.tokens, device=self.runtime.device)
         tokens = torch.tensor(
-            [turn.prompt + turn.tokens[:-1]], device=self.runtime.device,
+            [turn.prompt + turn.tokens[:-1]],
+            device=self.runtime.device,
         )
         with self._precision():
             logits = self.model(
-                input_ids=tokens, use_cache=False, logits_to_keep=len(turn.tokens),
+                input_ids=tokens,
+                use_cache=False,
+                logits_to_keep=len(turn.tokens),
             ).logits[0]
         return -F.cross_entropy(logits.float(), outputs, reduction="sum")
 

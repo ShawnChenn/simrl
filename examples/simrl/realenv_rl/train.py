@@ -1,3 +1,17 @@
+# Copyright 2026 Individual Contributor
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Qwen3.5-9B AppWorld rollouts and full-parameter RealRL with GSPO."""
 
 import argparse
@@ -20,8 +34,9 @@ def parser():
     cli.add_argument("--appworld-python", type=Path, default=APPWORLD_PYTHON)
     cli.add_argument("--appworld-data", type=Path, default=APPWORLD_DATA)
     cli.add_argument("--appworld-timeout", type=float, default=300)
-    cli.add_argument("--rollout-env", choices=["real", "lwm"], default="real",
-                     help="Select real training or LWM rollout collection")
+    cli.add_argument(
+        "--rollout-env", choices=["real", "lwm"], default="real", help="Select real training or LWM rollout collection"
+    )
     cli.add_argument("--lwm-snapshots", type=Path)
     cli.add_argument("--lwm-url", default="http://127.0.0.1:8000/v1")
     cli.add_argument("--lwm-model", default=DEFAULT_MODEL)
@@ -37,8 +52,9 @@ def parser():
     cli.add_argument("--epochs", type=int, default=2, help="Optimizer updates per rollout group")
     cli.add_argument("--clip-low", type=float, default=0.0003)
     cli.add_argument("--clip-high", type=float, default=0.0004)
-    cli.add_argument("--shaping", type=float, default=0.25,
-                     help="Weight for official goal checks the no-op baseline fails")
+    cli.add_argument(
+        "--shaping", type=float, default=0.25, help="Weight for official goal checks the no-op baseline fails"
+    )
     cli.add_argument("--lr", type=float, default=5e-7)
     cli.add_argument("--max-grad-norm", type=float, default=1.0)
     cli.add_argument("--max-turns", type=int, default=32)
@@ -50,12 +66,15 @@ def parser():
     cli.add_argument("--save-every", type=int, default=5)
     cli.add_argument("--resume", type=Path, help="Resume from latest distributed checkpoint in output")
     cli.add_argument("--export", action="store_true", help="Write a full BF16 Hugging Face checkpoint at end")
-    cli.add_argument("--swanlab", action=argparse.BooleanOptionalAction, default=True,
-                     help="Mirror metrics.jsonl to SwanLab from rank 0; --no-swanlab keeps the run local")
+    cli.add_argument(
+        "--swanlab",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Mirror metrics.jsonl to SwanLab from rank 0; --no-swanlab keeps the run local",
+    )
     cli.add_argument("--swanlab-project", default="lwm-realenv-gspo")
     cli.add_argument("--swanlab-name", help="Experiment name; defaults to the --output directory name")
-    cli.add_argument("--swanlab-mode", default="online",
-                     choices=["online", "local", "offline", "disabled"])
+    cli.add_argument("--swanlab-mode", default="online", choices=["online", "local", "offline", "disabled"])
     return cli
 
 
@@ -65,8 +84,18 @@ def validate(cli, args):
         cli.error("Training only supports the official train split")
     if args.evaluate and (args.resume or args.export):
         cli.error("Use --policy with exported weights for evaluation")
-    for key in ("steps", "epochs", "lr", "appworld_timeout", "max_grad_norm", "max_turns",
-                "max_context", "max_new_tokens", "observation_chars", "save_every"):
+    for key in (
+        "steps",
+        "epochs",
+        "lr",
+        "appworld_timeout",
+        "max_grad_norm",
+        "max_turns",
+        "max_context",
+        "max_new_tokens",
+        "observation_chars",
+        "save_every",
+    ):
         value = getattr(args, key)
         if not math.isfinite(value) or value <= 0:
             cli.error(f"{key} must be positive and finite")
@@ -112,9 +141,16 @@ def checkpoint(directory, step, updates, config, policy, optimizer, rng):
     stage = directory / f".{target.name}.{tag}.incomplete"
     if runtime.rank == 0:
         stage.mkdir()
-        (stage / "state.json").write_text(json.dumps({
-            "step": step, "updates": updates, "config": config,
-        }) + "\n")
+        (stage / "state.json").write_text(
+            json.dumps(
+                {
+                    "step": step,
+                    "updates": updates,
+                    "config": config,
+                }
+            )
+            + "\n"
+        )
     runtime.barrier()
     if updates:
         model, optim = get_state_dict(policy.model, optimizer)
@@ -122,11 +158,14 @@ def checkpoint(directory, step, updates, config, policy, optimizer, rng):
     else:
         state = {"model": get_model_state_dict(policy.model)}
     dcp.save(state, checkpoint_id=stage / "distributed")
-    torch.save({
-        "cuda_rng": torch.cuda.get_rng_state(runtime.device),
-        "cpu_rng": torch.get_rng_state(),
-        "task_rng": rng.getstate(),
-    }, stage / f"rank-{runtime.rank}.pt")
+    torch.save(
+        {
+            "cuda_rng": torch.cuda.get_rng_state(runtime.device),
+            "cpu_rng": torch.get_rng_state(),
+            "task_rng": rng.getstate(),
+        },
+        stage / f"rank-{runtime.rank}.pt",
+    )
     runtime.barrier()
     if runtime.rank == 0:
         stage.rename(target)
@@ -137,7 +176,10 @@ def restore(path, policy, optimizer, rng, updates):
     import torch
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import (
-        get_model_state_dict, get_state_dict, set_model_state_dict, set_state_dict,
+        get_model_state_dict,
+        get_state_dict,
+        set_model_state_dict,
+        set_state_dict,
     )
 
     if updates:
@@ -190,18 +232,31 @@ def run(args, runtime):
         raise ValueError("--group-size must be divisible by the number of training ranks")
     metrics = args.output / "metrics.jsonl"
     # Tracking choices never alter the run, so they stay out of the resume comparison.
-    config = {name: str(value) if isinstance(value, Path) else value
-              for name, value in vars(args).items()
-              if not name.startswith("lwm_")
-              and name not in {"rollout_env", "output", "resume", "steps", "save_every", "export",
-                              "appworld_timeout", "swanlab", "swanlab_project",
-                              "swanlab_name", "swanlab_mode"}}
+    config = {
+        name: str(value) if isinstance(value, Path) else value
+        for name, value in vars(args).items()
+        if not name.startswith("lwm_")
+        and name
+        not in {
+            "rollout_env",
+            "output",
+            "resume",
+            "steps",
+            "save_every",
+            "export",
+            "appworld_timeout",
+            "swanlab",
+            "swanlab_project",
+            "swanlab_name",
+            "swanlab_mode",
+        }
+    }
     config["world_size"] = runtime.size
-    step, updates = 0, 0
+    resume_step, updates = 0, 0
     if args.resume:
         meta = json.loads((args.resume / "state.json").read_text())
-        step, updates = meta["step"], meta["updates"]
-        if {k: v for k, v in meta["config"].items() if k != "task_ids"} != config or step >= args.steps:
+        resume_step, updates = meta["step"], meta["updates"]
+        if {k: v for k, v in meta["config"].items() if k != "task_ids"} != config or resume_step >= args.steps:
             raise ValueError("Resume with the original settings and a larger total --steps")
         if args.resume != max(args.output.glob("checkpoint-*")):
             raise ValueError("Resume from the latest complete checkpoint in --output")
@@ -213,7 +268,7 @@ def run(args, runtime):
     rng = random.Random(args.seed)
     root = prepare_root(args.output, args.appworld_data, runtime.rank)
     with Worker(args.appworld_python, root, args.output, runtime.rank, args.appworld_timeout) as worker:
-        tasks = worker.request("tasks", split=args.split, difficulty=args.difficulty)[:args.task_limit]
+        tasks = worker.request("tasks", split=args.split, difficulty=args.difficulty)[: args.task_limit]
         if not tasks:
             raise ValueError("No AppWorld tasks matched the requested split and difficulty")
         config["task_ids"] = tasks
@@ -230,46 +285,60 @@ def run(args, runtime):
                 evaluate(args, worker, policy, tasks, metrics, attempt, tracker)
                 return
             optimizer = torch.optim.AdamW(
-                [p for p in policy.model.parameters() if p.requires_grad], lr=args.lr, foreach=False,
+                [p for p in policy.model.parameters() if p.requires_grad],
+                lr=args.lr,
+                foreach=False,
             )
             if args.resume:
                 restore(args.resume, policy, optimizer, rng, updates)
                 if runtime.rank == 0 and metrics.exists():
                     rows = metrics.read_text().split("\n")[:-1]
                     temporary = metrics.with_suffix(".resume")
-                    temporary.write_text("".join(row + "\n" for row in rows if json.loads(row)["step"] <= step))
+                    temporary.write_text("".join(row + "\n" for row in rows if json.loads(row)["step"] <= resume_step))
                     temporary.replace(metrics)
             local_size = args.group_size // runtime.size
 
-            for step in range(step + 1, args.steps + 1):
+            for step in range(resume_step + 1, args.steps + 1):
                 task = rng.choice(tasks)
                 episodes = [
-                    collect(worker, policy, task, f"{attempt}/step-{step}-sample-{index}",
-                            args.seed, args)
+                    collect(worker, policy, task, f"{attempt}/step-{step}-sample-{index}", args.seed, args)
                     for index in range(local_size)
                 ]
-                gathered = runtime.gather([{
-                    **ep.stats(), "reward": ep.reward(args.shaping),
-                } for ep in episodes])
+                gathered = runtime.gather(
+                    [
+                        {
+                            **ep.stats(),
+                            "reward": ep.reward(args.shaping),
+                        }
+                        for ep in episodes
+                    ]
+                )
                 all_stats = [entry for rank in gathered for entry in rank]
                 advantages = group_advantages([entry["reward"] for entry in all_stats])
                 epoch_records = []
                 if any(advantages):
                     old = policy.means(episodes)
                     begin = runtime.rank * local_size
-                    local_adv = advantages[begin:begin + local_size]
+                    local_adv = advantages[begin : begin + local_size]
                     for _ in range(args.epochs):
                         records = policy.update(episodes, old, local_adv, optimizer)
                         all_records = [entry for rank in runtime.gather(records) for entry in rank]
-                        epoch_records.append({
-                            "loss": sum(loss for loss, _ in all_records) / len(all_records),
-                            "min_ratio": min(ratio for _, ratio in all_records),
-                            "max_ratio": max(ratio for _, ratio in all_records),
-                        })
+                        epoch_records.append(
+                            {
+                                "loss": sum(loss for loss, _ in all_records) / len(all_records),
+                                "min_ratio": min(ratio for _, ratio in all_records),
+                                "max_ratio": max(ratio for _, ratio in all_records),
+                            }
+                        )
                         updates += 1
                 if runtime.rank == 0:
-                    row = {"step": step, "task": task, "updates": updates,
-                           "episodes": all_stats, "epochs": epoch_records}
+                    row = {
+                        "step": step,
+                        "task": task,
+                        "updates": updates,
+                        "episodes": all_stats,
+                        "epochs": epoch_records,
+                    }
                     log(metrics, row)
                     tracker.step(row)
                 if step % args.save_every == 0 or step == args.steps:
