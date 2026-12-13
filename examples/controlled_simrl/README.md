@@ -11,9 +11,13 @@ bash examples/controlled_simrl/train.sh
 
 The launcher uses the active Python environment and starts a local Ray instance. It discovers an installed `appworld-42b5bcf` next to the checkout and falls back to the default user installation. `APPWORLD_RUNTIME`, `APPWORLD_PYTHON` and `APPWORLD_DATA` can select another installation. The default GPU split is simulator 0–3 and policy 4–7, with eight AppWorld subprocesses per agent worker. Use `CONTROL_PROFILE=/absolute/path/to/controls.json` to select a different experiment. Worker logs and native replay state default to `${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl` and can be moved with `CONTROLLED_APPWORLD_ROOT`.
 
-Every model-backed tool call sends three private prompt sections. The initial state supplies the task's API schemas, enabled apps and simulated clock. The environment summary includes actor-scoped database projections, current session and permission facts, service availability and recent history. The instructions identify the current action, per-turn controls and task-specific terminal requirements. The task agent receives the original AppWorld instruction and the delivered observations.
+The default `SIMRL_REWARD_SOURCE=sim_state` uses the official evaluator on the simulator's persisted state. Clean episodes use the ordinary SimRL prompt. Selected episodes add private controls and the current API schema. The simulator receives no extra terminal checks or grader requirements in this mode. Set `SIMRL_REWARD_SOURCE=replay` to score native action replay with the additional terminal checks. The default experiment name includes the reward source and response budget to keep checkpoints separate. Set a distinct `EXPERIMENT_NAME` when changing profiles.
 
-Controlled rollouts allow one retry for a transient LWM transport error or HTTP 429, 502, 503 or 504. Both attempts use the same prompt and only the accepted completion reaches state commit and native replay. The defaults are `LWM_TIMEOUT=180` seconds per socket attempt, `LWM_RETRIES=1` and `APPWORLD_TIMEOUT=420` seconds for the worker RPC. If you raise the LWM timeout or retry count, allow enough time for all attempts and backoff in `APPWORLD_TIMEOUT`. Retry logs appear in the AppWorld worker logs. If the service stays unavailable, TransferQueue marks the rollout group failed.
+Training and validation both use `MAX_RESPONSE_LENGTH=32768`, including tool observations. The default 4096-token penalty buffer begins above 28672 tokens. The PyTorch fused LM head chunks vocabulary logits. Check device memory with your target length before a long run.
+
+Each scored training episode writes a `controlled_rollout` JSON record to the worker log before DAPO filtering. Compare `intervened` (selected by the schedule) with `control_applied` (a delivery rule fired), `success`, `goal_fraction` and `gate_rejected`. These records include groups later discarded by the trainer.
+
+Controlled rollouts allow one retry for a transient LWM transport error or HTTP 429, 502, 503 or 504. Both attempts use the same prompt and only the accepted completion reaches state commit or replay. The defaults are `LWM_TIMEOUT=180` seconds per socket attempt, `LWM_RETRIES=1` and `APPWORLD_TIMEOUT=420` seconds for the worker RPC. If you raise the LWM timeout or retry count, allow enough time for all attempts and backoff in `APPWORLD_TIMEOUT`. Retry logs appear in the AppWorld worker logs. If the service stays unavailable, TransferQueue marks the rollout group failed.
 
 ## Control profile
 
@@ -23,14 +27,14 @@ Controlled rollouts allow one retry for a transient LWM transport error or HTTP 
 | --- | --- |
 | `turns` | One rule per 1-based tool call. Discovery and invalid tool requests count. Unparseable policy replies and `finish` are handled by the agent loop and do not advance this counter. An optional `tool` restricts the rule to that API on that turn. |
 | `error` | A turn rule with a nonempty error string rejects the call before simulation and replay. |
-| `withhold` | A turn rule with `true` delivers only `{"status":"result_withheld"}`. API actions still enter replay. |
+| `withhold` | A turn rule with `true` delivers only `{"status":"result_withheld"}`. The simulated changes still apply and the action is retained for replay. |
 | `response_format` | A turn rule selects `native` or wraps the result as `{"result": ...}` with `result_envelope`. |
 | `tool_controls` | Map of API names to a private `instruction`, an optional first-call delivery (`first.error` or `first.withhold`), or a persistent `response_format`. The first eligible call is counted per API per episode after discovery, argument-name checks and permission overrides. A first-call delivery takes precedence over an absolute turn rule, which takes precedence over the persistent format. |
-| `state_description` | Optional private description of the task's official end condition. The native evaluator and configured terminal gates determine success. |
+| `state_description` | Optional private description of the task's official end condition in replay mode. |
 | `denied_tools`, `unavailable_apps` | Reject calls to the listed tools or services throughout the episode. These settings take precedence over turn rules. |
-| `final_tool` | The last dispatched API in the replay must match this name. Local discovery calls and rejected requests do not enter replay. |
-| `final_state` | Additional checks against actor-scoped AppWorld rows after replay. Each check gives `app`, `table`, string `key`, and `fields`. An object matches the specified columns, an empty object requires the row to exist, and `null` requires it to be absent. |
-| `intervention` | Training-step schedule with integer `start_step < full_step`. No episode is intervened through `start_step`. The share of episodes with `turns`, `denied_tools` and `unavailable_apps` applied then rises linearly to 1 at `full_step`. `final_tool` and `final_state` apply at every step. |
+| `final_tool` | Replay only. The last dispatched API in the replay must match this name. Local discovery calls and rejected requests do not enter replay. |
+| `final_state` | Replay only. Additional checks against actor-scoped AppWorld rows after replay. Each check gives `app`, `table`, string `key`, and `fields`. An object matches the specified columns, an empty object requires the row to exist, and `null` requires it to be absent. |
+| `intervention` | Training-step schedule with integer `start_step < full_step`. No episode is intervened through `start_step`. The per-task selection probability then rises linearly to `max_rate` at `full_step`. It stays there thereafter. Use 0 for a clean run. Profiles omitting `max_rate` retain a ceiling of 1. In replay mode the terminal checks apply at every step. |
 
 For example, this per-task override keeps the other defaults and requires the corresponding AppWorld task row to have completed status. Row keys and values must be taken from the selected task's projection.
 
@@ -41,7 +45,7 @@ For example, this per-task override keeps the other defaults and requires the co
 }
 ```
 
-The default schedule starts interventions at step 25 and applies them to every episode from step 45. On tasks without an override, intervened episodes reject the first tool call, withhold the second result and wrap the third. The three overrides below replace these ordinal rules and use the same schedule for their tool controls. The default profile requires the final call to be `supervisor__complete_task` and the supervisor task row to have status `success`. Binary training success also requires passing the official evaluator. The DAPO reward retains the baseline's partial-credit term (0.25 × official goal fraction) and overlength penalty.
+The first 20 steps are clean. Selection probability reaches 10% at step 30 and 20% at step 40. On tasks without an override, selected episodes receive a single temporary error on the third tool call. The three overrides below replace that rule with task-specific controls. Replay mode also requires the last API to be `supervisor__complete_task` and the supervisor task status to be `success`. The DAPO reward retains the baseline's partial-credit term (0.25 × official goal fraction) and overlength penalty.
 
 ### Controls for low-success training tasks
 

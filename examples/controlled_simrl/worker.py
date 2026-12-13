@@ -17,14 +17,24 @@ class ControlledEnvironment(Environment):
         # The upstream agent loop omits simulation for all pass@1 rows, including train-split rows.
         if simulation is not None:
             profile = load_profile(os.environ["CONTROL_PROFILE"])
+            self.global_step = global_step
             self.simulation = ControlledEpisode(self.world, self.tools, simulation, profile, step=global_step)
         return context
 
     def score(self):
         score = super().score()
         if self.simulation is not None:
-            score["success"] = score["success"] and self.simulation.meets_terminal_controls()
+            evaluator_success = score["success"]
+            if self.simulation.reward_source == "replay":
+                score["success"] = evaluator_success and self.simulation.meets_terminal_controls()
             score["intervened"] = self.simulation.intervened
+            score["control_applied"] = bool(self.simulation.control_history)
+            # Include groups that DAPO will discard. Keep stdout reserved for the RPC.
+            stats = {
+                "step": self.global_step, "task_id": self.world.task_id, "tool_calls": self.simulation.turn,
+                "gate_rejected": evaluator_success and not score["success"], **score,
+            }
+            print("controlled_rollout", json.dumps(stats), file=sys.stderr, flush=True)
         return score
 
 

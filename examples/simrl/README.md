@@ -78,6 +78,6 @@ bash examples/controlled_simrl/train.sh
 
 普通和 Controlled SimRL 的思考预算默认都是 512 tokens。此前的模拟器保真度实验使用 1024。每次调用的总输出上限是 8192 tokens，其中包括思考和最终回复。
 
-普通 SimRL 默认用 AppWorld 官方 evaluator 对 LWM 预测的模拟终态评分。第二条训练命令选择原生动作回放基线。Controlled SimRL 沿用回放评分，并检查控制配置指定的末次工具及终态。三者的 pass@1 验证均使用原生 AppWorld。
+普通和 Controlled SimRL 默认都用 AppWorld 官方 evaluator 对 LWM 预测的模拟终态评分。设置 `SIMRL_REWARD_SOURCE=replay` 可切换到原生动作回放，此时 Controlled 还会检查配置指定的末次工具及终态。所有 pass@1 验证均使用原生 AppWorld。
 
 合成文件系统任务使用单独的训练入口，可从 `examples/simrl` 运行 `python -m simrl.train`。生成任务、运行训练和恢复 LoRA checkpoint 的命令见[文件系统实验说明](simrl/README.md)。Controlled 的逐轮规则和单步 GPU smoke 命令见[控制实验说明](../controlled_simrl/README.md)。

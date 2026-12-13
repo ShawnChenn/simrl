@@ -8,6 +8,7 @@ code=$(dirname "$verl_root")
 
 export PYBIN=${PYBIN:-python}
 export POOL_SIZE=${POOL_SIZE:-8}
+export MAX_RESPONSE_LENGTH=${MAX_RESPONSE_LENGTH:-32768}
 
 runtime="$code/appworld-42b5bcf"
 if [[ -z "${APPWORLD_RUNTIME:-}" && -x "$runtime/.venv/bin/python" \
@@ -16,11 +17,16 @@ if [[ -z "${APPWORLD_RUNTIME:-}" && -x "$runtime/.venv/bin/python" \
 fi
 
 export MODEL_PATH=${MODEL_PATH:-$code/Qwen3.5-9B}
-export EXPERIMENT_NAME=${EXPERIMENT_NAME:-qwen35_9b_appworld_controlled_simrl_dapo}
-export SIMRL_REWARD_SOURCE=replay
+export SIMRL_REWARD_SOURCE=${SIMRL_REWARD_SOURCE:-sim_state}
+# Avoid auto-resuming a checkpoint trained with a different objective or budget.
+export EXPERIMENT_NAME=${EXPERIMENT_NAME:-qwen35_9b_appworld_controlled_${SIMRL_REWARD_SOURCE}_${MAX_RESPONSE_LENGTH}_dapo}
 export AGENT_CONFIG="$here/agent_loop.yaml"
 export CONTROLLED_WORKER="$here/worker.sh"
 export CONTROLLED_APPWORLD_ROOT=${CONTROLLED_APPWORLD_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/verl/appworld_controlled_simrl}
 export CONTROL_PROFILE
 CONTROL_PROFILE=$(realpath -e "${CONTROL_PROFILE:-$here/controls.json}")
-exec bash "$verl_root/run_dapo_appworld_simrl.sh" '++ray_kwargs.ray_init.address=local' "$@"
+# Chunk vocabulary logits during actor updates and log-probability computation.
+exec bash "$verl_root/run_dapo_appworld_simrl.sh" '++ray_kwargs.ray_init.address=local' \
+    actor_rollout_ref.model.use_fused_kernels=True \
+    actor_rollout_ref.model.fused_kernel_options.impl_backend=torch \
+    "$@"

@@ -54,10 +54,13 @@ def task_controls(profile, task_id, tools):
                          "intervention", "tool_controls", "state_description"}:
         raise ValueError(f"Unexpected or missing control fields for {task_id}")
     schedule = controls["intervention"]
-    if (not isinstance(schedule, dict) or set(schedule) != {"start_step", "full_step"}
-            or any(type(schedule[key]) is not int for key in schedule)
+    if (not isinstance(schedule, dict) or schedule.keys() - {"start_step", "full_step", "max_rate"}
+            or any(type(schedule.get(key)) is not int for key in ("start_step", "full_step"))
             or not 0 <= schedule["start_step"] < schedule["full_step"]):
         raise ValueError(f"intervention needs integer start_step < full_step for {task_id}")
+    max_rate = schedule.get("max_rate", 1.0)
+    if type(max_rate) not in (int, float) or not 0 <= max_rate <= 1:
+        raise ValueError(f"intervention max_rate must be in [0, 1] for {task_id}")
     apps = {name.split("__")[0] for name in tools}
     for name, choices in (("denied_tools", tools), ("unavailable_apps", apps)):
         if not isinstance(controls[name], list) or any(item not in choices for item in controls[name]):
@@ -118,10 +121,11 @@ def task_controls(profile, task_id, tools):
 
 
 def intervention_rate(schedule, step):
-    """Share of episodes with interventions: none through start_step, all from full_step."""
+    """Ramp to the configured probability. Older profiles ramp to 100%."""
     if step <= schedule["start_step"]:
         return 0.0
-    return min((step - schedule["start_step"]) / (schedule["full_step"] - schedule["start_step"]), 1.0)
+    progress = (step - schedule["start_step"]) / (schedule["full_step"] - schedule["start_step"])
+    return schedule.get("max_rate", 1.0) * min(progress, 1.0)
 
 
 def intervenes(task_id, step, schedule):
@@ -132,9 +136,9 @@ def intervenes(task_id, step, schedule):
 
 class ControlledEpisode(SimulatedEpisode):
     def __init__(self, world, tools, config, profile, step=0):
-        super().__init__(world, tools, {**config, "reward_source": "replay"})
+        super().__init__(world, tools, config)
         self.controls = task_controls(profile, world.task_id, tools)
-        # Early episodes train on clean observations. Terminal gates always apply.
+        # Sample once per task and step, shared by all rollouts in the group.
         self.intervened = intervenes(world.task_id, step, self.controls["intervention"])
         if not self.intervened:
             self.controls.update(turns=[], denied_tools=[], unavailable_apps=[], tool_controls={})
@@ -149,9 +153,10 @@ class ControlledEpisode(SimulatedEpisode):
             "apps": {app: desc for app, desc in world.task.app_descriptions.items() if app not in {"admin", "api_docs"}},
             "task_time": world.task.datetime.isoformat(),
         }
-        tests = world.task.ground_truth.test_data or []
-        self.requirements = [test["requirement"] for test in tests] or [world.task.instruction]
-        self.account("supervisor")
+        if self.reward_source == "replay":
+            tests = world.task.ground_truth.test_data or []
+            self.requirements = [test["requirement"] for test in tests] or [world.task.instruction]
+            self.account("supervisor")
 
     def catalog_reference(self, tool, arguments):
         # These catalog facts are public, and scoped to the actual policy query.
@@ -174,6 +179,8 @@ class ControlledEpisode(SimulatedEpisode):
 
     def messages(self, tool, arguments):
         messages, projection = super().messages(tool, arguments)
+        if self.reward_source == "sim_state" and not self.intervened:
+            return messages, projection
         # Keep the baseline's API contracts, addressed rows, session facts and validated patch schema.
         facts = json.loads(messages[-1]["content"])
         action = facts.pop("action")
@@ -181,7 +188,7 @@ class ControlledEpisode(SimulatedEpisode):
         app = tool.split("__")[0]
         token = arguments.get("access_token")
         payload = {
-            "initial_state": {"server_configuration": self.server, "tool_schemas": self.tools},
+            "initial_state": {"server_configuration": self.server, "tool_schemas": {tool: self.tools[tool]}},
             "environment_summary": {
                 "database_row_counts": {
                     name: {table: len(rows) for table, rows in state.items()} for name, state in self.state.items()
@@ -201,11 +208,6 @@ class ControlledEpisode(SimulatedEpisode):
                 "action": action,
                 "turn_rules": self.controls["turns"],
                 "task": self.world.task.instruction,
-                "required_last_api": self.controls["final_tool"],
-                "required_environment_state": {
-                    "appworld_requirements": self.requirements,
-                    "additional_row_checks": self.controls["final_state"],
-                },
             },
         }
         messages[0]["content"] += (
@@ -216,8 +218,15 @@ class ControlledEpisode(SimulatedEpisode):
             "Apply only changes caused by the current action, even when the goal remains unmet."
         )
         controls = payload["controllable_simulation_instructions"]
-        if self.controls["state_description"]:
-            controls["required_environment_state"]["task_condition"] = self.controls["state_description"]
+        # The simulator writes the scored state in sim_state mode. Keep grading criteria out of its input.
+        if self.reward_source == "replay":
+            controls["required_last_api"] = self.controls["final_tool"]
+            controls["required_environment_state"] = {
+                "appworld_requirements": self.requirements,
+                "additional_row_checks": self.controls["final_state"],
+            }
+            if self.controls["state_description"]:
+                controls["required_environment_state"]["task_condition"] = self.controls["state_description"]
         tool_rule = self.controls["tool_controls"].get(tool)
         if tool_rule:
             controls["current_tool_control"] = {

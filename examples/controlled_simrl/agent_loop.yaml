@@ -14,7 +14,7 @@
   overlong_buffer_len: ${oc.env:OVERLONG_BUFFER_LEN,0}
   overlong_penalty_factor: ${oc.env:OVERLONG_PENALTY_FACTOR,1.0}
   simulation:
-    reward_source: replay
+    reward_source: ${oc.env:SIMRL_REWARD_SOURCE,sim_state}
     url: ${oc.env:LWM_URL,http://127.0.0.1:8000/v1}
     model: ${oc.env:LWM_MODEL,Qwen/Qwen-AgentWorld-35B-A3B}
     max_tokens: 8192

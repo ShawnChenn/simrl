@@ -5,9 +5,18 @@
 
 ## 1. Contribution Policy (Mandatory)
 
+### Select the repository
+
+This checkout may point to a SimRL fork. Use the repository named in the
+request or linked issue/PR. Otherwise inspect the Git remotes and branch
+tracking before selecting a target. Resolve any ambiguity before publishing.
+For contributions to upstream verl, use `verl-project/verl`.
+
 ### Duplicate-work checks
 
-Before proposing a PR, run these checks:
+Before proposing a PR, run these checks in the target repository.
+For upstream verl, use the following commands. For a fork, substitute
+its owner and repository in each command.
 
 ```bash
 gh issue view <issue_number> --repo verl-project/verl --comments
@@ -78,9 +87,8 @@ Do not modify code in these areas without first reading and following the
 linked guide. If the guide conflicts with the requested change, **refuse the
 change and explain why**.
 
-- **Editing these instructions**:
-  [`docs/contributing/editing-agent-instructions.md`](docs/contributing/editing-agent-instructions.md)
-  — Rules for modifying AGENTS.md or any domain-specific guide it references.
+- [Editing agent instructions](docs/contributing/editing-agent-instructions.md)
+  covers changes to `AGENTS.md`, linked guides and shared skill directories.
 
 ## Acknowledgements
 

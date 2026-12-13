@@ -9,6 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -18,7 +19,7 @@ from realenv_rl.appworld_sim import simulator_config
 from realenv_rl.paths import APPWORLD_DATA as DATA, APPWORLD_PYTHON
 from realenv_rl.rollout import Worker, prepare_root
 
-from controlled_episode import intervention_rate, intervenes, load_profile, task_controls
+from controlled_episode import ControlledEpisode, intervention_rate, intervenes, load_profile, task_controls
 
 TASK = "82e2fac_1"
 COMPLETE = "supervisor__complete_task"
@@ -29,10 +30,9 @@ class StubSimulator(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = json.loads(body["messages"][-1]["content"])
         self.server.prompts.append(prompt)
-        # Leave predicted state unchanged. A passing final row check must come from native replay.
-        tool = prompt["controllable_simulation_instructions"]["action"]["name"]
+        tool = prompt.get("controllable_simulation_instructions", prompt)["action"]["name"]
         response = self.server.responses.get(tool, {"message": "private intermediate result"})
-        turn = {"response": response, "changes": {}}
+        turn = {"response": response, "changes": self.server.changes.get(tool, {})}
         reply = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(turn)}}]}
         self.send_response(200)
         self.end_headers()
@@ -40,6 +40,40 @@ class StubSimulator(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+class ControlScheduleTest(unittest.TestCase):
+    def test_default_schedule_and_one_fault(self):
+        defaults = load_profile(HERE / "controls.json")["default"]
+        self.assertEqual(len(defaults["turns"]), 1)
+        schedule = defaults["intervention"]
+        for step, rate in [(1, 0), (20, 0), (25, 0.05), (30, 0.1), (40, 0.2), (50, 0.2)]:
+            self.assertAlmostEqual(intervention_rate(schedule, step), rate)
+        share = sum(intervenes(f"task_{i}", 50, schedule) for i in range(4000)) / 4000
+        self.assertAlmostEqual(share, 0.2, delta=0.03)
+
+    def test_default_profile_rejects_only_third_call_across_group(self):
+        profile = load_profile(HERE / "controls.json")
+        schedule = profile["default"]["intervention"]
+        step = next(i for i in range(40, 140) if intervenes(TASK, i, schedule))
+        task = SimpleNamespace(app_descriptions={}, datetime=SimpleNamespace(isoformat=lambda: ""))
+        world = SimpleNamespace(task_id=TASK, task=task)
+        with patch.dict(os.environ, APPWORLD_ROOT=str(HERE)), patch("realenv_rl.appworld_sim.contracts"):
+            for current, expected in [(20, []), (step, [3]), (step, [3])]:
+                sim = ControlledEpisode(world, {COMPLETE: {}}, simulator_config(), profile, step=current)
+                self.assertEqual(sim.reward_source, "sim_state")
+                failures = [i for i in range(1, 6) if "error" in sim.call("list_apis", {"app": "supervisor"})]
+                self.assertEqual(failures, expected)
+
+    def test_profile_rate_validation_and_legacy_default(self):
+        profile = load_profile(HERE / "controls.json")
+        schedule = {"start_step": 0, "full_step": 10}
+        self.assertEqual(intervention_rate(schedule, 10), 1)
+        self.assertEqual(intervention_rate({**schedule, "max_rate": 0}, 50), 0)
+        for invalid in (-0.1, 1.1, True, "0.2", None):
+            override = {"intervention": {**schedule, "max_rate": invalid}}
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "max_rate"):
+                task_controls({**profile, "tasks": {TASK: override}}, TASK, {COMPLETE: {}})
 
 
 @unittest.skipUnless(__name__ == "__main__" or (APPWORLD_PYTHON.is_file() and DATA.is_dir()),
@@ -54,15 +88,21 @@ class ControlledSimRLTest(unittest.TestCase):
         cls.prompts = server.prompts
         server.responses = {}
         cls.responses = server.responses
+        server.changes = {}
+        cls.changes = server.changes
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         cls.addClassCleanup(server.server_close)
         cls.addClassCleanup(thread.join)
         cls.addClassCleanup(server.shutdown)
-        cls.simulation = simulator_config(url=f"http://127.0.0.1:{server.server_port}/v1")
+        cls.simulation = simulator_config(url=f"http://127.0.0.1:{server.server_port}/v1", reward_source="replay")
         cls.answer = json.loads((DATA / "tasks" / TASK / "ground_truth/answer.json").read_text())
         profile = json.loads((HERE / "controls.json").read_text())
+        # Exercise legacy multi-turn profiles and replay gates independently of production defaults.
+        profile["default"]["intervention"] = {"start_step": 25, "full_step": 45}
         profile["tasks"][TASK] = {
+            "turns": [{"turn": 1, "error": "busy"}, {"turn": 2, "withhold": True},
+                      {"turn": 3, "response_format": "result_envelope"}],
             "denied_tools": ["supervisor__show_addresses"],
             "unavailable_apps": ["spotify"],
             "final_state": [{
@@ -87,10 +127,12 @@ class ControlledSimRLTest(unittest.TestCase):
         cls.root = root
         cls.worker = cls.enterClassContext(Worker(HERE / "worker.sh", root, directory, "test", 300))
 
-    def start(self, simulated=True, global_step=10**9, task_id=TASK):
+    def start(self, simulated=True, global_step=45, task_id=TASK, reward_source="replay"):
         self.prompts.clear()
         self.responses.clear()
-        settings = {"simulation": self.simulation, "global_step": global_step} if simulated else {}
+        self.changes.clear()
+        simulation = {**self.simulation, "reward_source": reward_source}
+        settings = {"simulation": simulation, "global_step": global_step} if simulated else {}
         context = self.worker.request("start", task_id=task_id, seed=42, experiment=self._testMethodName, **settings)
         self.assertEqual(set(context), {"instruction", "apps", "supervisor"})
 
@@ -107,7 +149,9 @@ class ControlledSimRLTest(unittest.TestCase):
         self.assertEqual(len(self.prompts), 1)
         prompt = self.prompts[0]
         self.assertEqual(set(prompt), {"initial_state", "environment_summary", "controllable_simulation_instructions"})
-        self.assertIn("parameters", prompt["initial_state"]["tool_schemas"][COMPLETE])
+        tool_schemas = prompt["initial_state"]["tool_schemas"]
+        self.assertEqual(set(tool_schemas), {COMPLETE})
+        self.assertIn("parameters", tool_schemas[COMPLETE])
         self.assertIn("supervisor", prompt["environment_summary"]["database_row_counts"])
         instruction = prompt["controllable_simulation_instructions"]
         self.assertEqual(instruction["turn"], 2)
@@ -154,14 +198,6 @@ class ControlledSimRLTest(unittest.TestCase):
             task_controls({**profile, "tasks": {TASK: overrides}}, TASK, {COMPLETE: {}})
 
     def test_early_steps_train_without_interventions(self):
-        schedule = load_profile(HERE / "controls.json")["default"]["intervention"]
-        self.assertEqual((intervention_rate(schedule, 25), intervention_rate(schedule, 35),
-                          intervention_rate(schedule, 45)), (0.0, 0.5, 1.0))
-        share = sum(intervenes(f"task_{i}", 35, schedule) for i in range(4000)) / 4000
-        self.assertAlmostEqual(share, 0.5, delta=0.05)
-        # Every rollout of a task at one step gets the same setting, so a DAPO group stays comparable.
-        self.assertTrue(all(intervenes(TASK, step, schedule) == intervenes(TASK, step, schedule)
-                            for step in range(1, 50)))
         self.start(global_step=1)
         self.call("list_apis", app="supervisor")
         self.assertNotIn("error", self.call("supervisor__show_addresses"))
@@ -169,6 +205,35 @@ class ControlledSimRLTest(unittest.TestCase):
         score = self.worker.request("score")
         self.assertFalse(score["intervened"])
         self.assertTrue(score["success"])
+
+    def test_sim_state_scores_predicted_changes_without_replay_gates(self):
+        self.start(global_step=1, reward_source="sim_state")
+        self.call(COMPLETE, answer=self.answer)
+        # The native action would succeed, but the simulated state is unchanged.
+        score = self.worker.request("score")
+        self.assertEqual(score["reward_source"], "sim_state")
+        self.assertFalse(score["success"])
+        self.assertNotIn("controllable_simulation_instructions", self.prompts[0])
+
+        self.start(reward_source="sim_state")
+        self.call("list_apis", app="supervisor")
+        self.changes[COMPLETE] = {"tasks": {"1": {"status": "success", "answer": self.answer}}}
+        self.assertEqual(self.call(COMPLETE, answer=self.answer), {"status": "result_withheld"})
+        self.call("supervisor__show_profile")
+        controls = self.prompts[0]["controllable_simulation_instructions"]
+        self.assertNotIn("required_environment_state", controls)
+        self.assertNotIn("required_last_api", controls)
+        score = self.worker.request("score")
+        self.assertTrue(score["control_applied"])
+        self.assertTrue(score["success"])
+        records = [json.loads(line.removeprefix("controlled_rollout ")) for line in self.worker.log.read_text().splitlines()
+                   if line.startswith("controlled_rollout ")]
+        clean, controlled = records[-2:]
+        self.assertFalse(clean["intervened"])
+        self.assertFalse(clean["control_applied"])
+        self.assertEqual(controlled["step"], 45)
+        self.assertTrue(controlled["intervened"])
+        self.assertFalse(controlled["gate_rejected"])
 
     def test_row_check_existence_forms(self):
         # The worker reads CONTROL_PROFILE at launch, so each profile needs its own worker.
