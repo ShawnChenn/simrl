@@ -28,7 +28,13 @@ export CONTROLLED_APPWORLD_ROOT=${CONTROLLED_APPWORLD_ROOT:-${XDG_STATE_HOME:-$H
 export CONTROL_PROFILE
 CONTROL_PROFILE=$(realpath -e "${CONTROL_PROFILE:-$here/controls.json}")
 # Chunk vocabulary logits during actor updates and log-probability computation.
+# FSDP2 with CPU offload keeps the fp32 parameter shards, their gradients and the AdamW state in
+# host memory. With the FSDP1 default they stay resident on the GPU for the whole update (38.6 GB
+# per GPU for 9.65B parameters) and, on top of a 36864-token micro-batch, overflow an 80 GB GPU
+# during backward.
 exec bash "$verl_root/run_dapo_appworld_simrl.sh" \
     actor_rollout_ref.model.use_fused_kernels=True \
     actor_rollout_ref.model.fused_kernel_options.impl_backend=torch \
+    actor_rollout_ref.actor.strategy=fsdp2 \
+    actor_rollout_ref.actor.fsdp_config.offload_policy=True \
     "$@"
