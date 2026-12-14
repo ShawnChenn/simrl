@@ -20,7 +20,7 @@ fi
 
 export MODEL_PATH=${MODEL_PATH:-$code/Qwen3.5-9B}
 export SIMRL_REWARD_SOURCE=${SIMRL_REWARD_SOURCE:-sim_state}
-# Avoid auto-resuming a checkpoint trained with a different objective or budget.
+# Set a distinct `EXPERIMENT_NAME` when changing profiles.
 export EXPERIMENT_NAME=${EXPERIMENT_NAME:-qwen35_9b_appworld_controlled_mix5_${SIMRL_REWARD_SOURCE}_${MAX_RESPONSE_LENGTH}_dapo}
 export AGENT_CONFIG="$here/agent_loop.yaml"
 export CONTROLLED_WORKER="$here/worker.sh"
@@ -37,4 +37,5 @@ exec bash "$verl_root/run_dapo_appworld_simrl.sh" \
     actor_rollout_ref.model.fused_kernel_options.impl_backend=torch \
     actor_rollout_ref.actor.strategy=fsdp2 \
     actor_rollout_ref.actor.fsdp_config.offload_policy=True \
+    trainer.resume_mode=disable \
     "$@"
