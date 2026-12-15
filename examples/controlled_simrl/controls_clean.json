@@ -1,0 +1,31 @@
+{
+  "default": {
+    "turns": [],
+    "denied_tools": [],
+    "unavailable_apps": [],
+    "final_tool": "supervisor__complete_task",
+    "final_state": [
+      {
+        "app": "supervisor",
+        "table": "tasks",
+        "key": "1",
+        "fields": {
+          "status": "success"
+        }
+      }
+    ],
+    "intervention": {
+      "start_step": 20,
+      "full_step": 40,
+      "max_rate": 0,
+      "mix": {
+        "initial_state": 35,
+        "shortcut": 30,
+        "verification": 20,
+        "recovery": 10,
+        "replan": 5
+      }
+    }
+  },
+  "tasks": {}
+}
